@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
@@ -38,6 +39,57 @@ public class AuthServiceTests
         Assert.Equal(user.Username, claims.Single(c => c.Type == ClaimTypes.Name).Value);
         Assert.Equal(user.Email, claims.Single(c => c.Type == ClaimTypes.Email).Value);
         Assert.Equal(UserRole.Admin.ToString(), claims.Single(c => c.Type == ClaimTypes.Role).Value);
+    }
+
+    [Fact]
+    public async Task Rename_storage_location_moves_watches_slots_and_layout()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var owner = TestDatabase.User("owner");
+        owner.StorageLocationsJson = JsonSerializer.Serialize(new[] { "Box", "Safe" });
+        owner.StorageLayoutsJson = JsonSerializer.Serialize(
+            new Dictionary<string, StorageLayoutDto> { ["Box"] = new() { Rows = 2, Columns = 3 } });
+        var other = TestDatabase.User("other");
+        database.Context.Users.AddRange(owner, other);
+        await database.Context.SaveChangesAsync();
+
+        var inBox = new Watch { UserId = owner.Id, Brand = "A", Model = "One", StorageLocation = "Box", StorageSlot = 4 };
+        var inSafe = new Watch { UserId = owner.Id, Brand = "B", Model = "Two", StorageLocation = "Safe" };
+        var othersBox = new Watch { UserId = other.Id, Brand = "C", Model = "Three", StorageLocation = "Box" };
+        database.Context.Watches.AddRange(inBox, inSafe, othersBox);
+        await database.Context.SaveChangesAsync();
+
+        var result = await CreateService(database).RenameStorageLocationAsync(owner.Id, "Box", " Travel Roll ");
+
+        Assert.NotNull(result);
+        Assert.Equal(["Travel Roll", "Safe"], result.StorageLocations);
+        Assert.Equal(2, result.StorageLayouts["Travel Roll"].Rows);
+        Assert.False(result.StorageLayouts.ContainsKey("Box"));
+        Assert.Equal("Travel Roll", inBox.StorageLocation);
+        Assert.Equal(4, inBox.StorageSlot);
+        Assert.Equal("Safe", inSafe.StorageLocation);
+        Assert.Equal("Box", othersBox.StorageLocation);
+
+        var profile = await CreateService(database).GetProfileAsync(owner.Id);
+        Assert.Equal(["Travel Roll", "Safe"], profile!.StorageLocations);
+        Assert.True(profile.StorageLayouts.ContainsKey("Travel Roll"));
+    }
+
+    [Fact]
+    public async Task Rename_storage_location_allows_case_change_but_rejects_duplicates_and_unknown()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var owner = TestDatabase.User("owner");
+        owner.StorageLocationsJson = JsonSerializer.Serialize(new[] { "box", "Safe" });
+        database.Context.Users.Add(owner);
+        await database.Context.SaveChangesAsync();
+        var service = CreateService(database);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.RenameStorageLocationAsync(owner.Id, "box", "safe"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.RenameStorageLocationAsync(owner.Id, "Drawer", "Shelf"));
+
+        var result = await service.RenameStorageLocationAsync(owner.Id, "box", "Box");
+        Assert.Equal(["Box", "Safe"], result!.StorageLocations);
     }
 
     private static AuthService CreateService(TestDatabase database)

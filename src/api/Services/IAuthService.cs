@@ -12,6 +12,7 @@ public interface IAuthService
     Task<string?> DeleteProfileImageAsync(int userId);
     Task<bool> UpdateUsernameAsync(int userId, string username);
     Task<StorageSettingsDto?> UpdateStorageLocationsAsync(int userId, IEnumerable<string> storageLocations, Dictionary<string, StorageLayoutDto>? storageLayouts);
+    Task<StorageSettingsDto?> RenameStorageLocationAsync(int userId, string from, string to);
     Task<AuthResponseDto?> RefreshAsync(string refreshToken);
     Task RevokeRefreshTokenAsync(string refreshToken);
     Task<AuthResponseDto?> IssueTokensForUserAsync(int userId);

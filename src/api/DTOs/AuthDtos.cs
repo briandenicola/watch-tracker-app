@@ -61,6 +61,15 @@ public class StorageSettingsDto
     public Dictionary<string, StorageLayoutDto> StorageLayouts { get; set; } = [];
 }
 
+public class RenameStorageLocationDto
+{
+    [Required, StringLength(100, MinimumLength = 1)]
+    public required string From { get; set; }
+
+    [Required, StringLength(100, MinimumLength = 1)]
+    public required string To { get; set; }
+}
+
 public class UpdateStorageLocationsDto : IValidatableObject
 {
     [MaxLength(50)]

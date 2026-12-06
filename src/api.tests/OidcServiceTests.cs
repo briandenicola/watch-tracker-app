@@ -89,6 +89,7 @@ public class OidcServiceTests
         public Task<string?> DeleteProfileImageAsync(int userId) => Task.FromResult<string?>(null);
         public Task<bool> UpdateUsernameAsync(int userId, string username) => Task.FromResult(false);
         public Task<StorageSettingsDto?> UpdateStorageLocationsAsync(int userId, IEnumerable<string> storageLocations, Dictionary<string, StorageLayoutDto>? storageLayouts) => Task.FromResult<StorageSettingsDto?>(null);
+        public Task<StorageSettingsDto?> RenameStorageLocationAsync(int userId, string from, string to) => Task.FromResult<StorageSettingsDto?>(null);
         public Task<AuthResponseDto?> RefreshAsync(string refreshToken) => Task.FromResult<AuthResponseDto?>(null);
         public Task RevokeRefreshTokenAsync(string refreshToken) => Task.CompletedTask;
         public Task<AuthResponseDto?> IssueTokensForUserAsync(int userId) => Task.FromResult<AuthResponseDto?>(null);

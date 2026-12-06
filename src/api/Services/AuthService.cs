@@ -253,6 +253,46 @@ public class AuthService(AppDbContext context, IConfiguration configuration, IAp
         return new StorageSettingsDto { StorageLocations = normalized, StorageLayouts = layouts };
     }
 
+    // Watches reference their location by name, so a rename must carry them (and the
+    // location's grid layout) across in the same save or they would be orphaned.
+    public async Task<StorageSettingsDto?> RenameStorageLocationAsync(int userId, string from, string to)
+    {
+        var user = await context.Users.FindAsync(userId);
+        if (user is null) return null;
+
+        from = from.Trim();
+        to = to.Trim();
+        if (string.IsNullOrWhiteSpace(to))
+            throw new InvalidOperationException("The new name cannot be empty.");
+
+        var locations = ParseStorageLocations(user.StorageLocationsJson);
+        var index = locations.FindIndex(l => string.Equals(l, from, StringComparison.Ordinal));
+        if (index == -1)
+            throw new InvalidOperationException($"'{from}' is not one of your storage locations.");
+
+        if (locations.Where((_, i) => i != index).Any(l => string.Equals(l, to, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException($"A storage location named '{to}' already exists.");
+
+        var layouts = StorageLayouts.Parse(user.StorageLayoutsJson);
+        if (string.Equals(from, to, StringComparison.Ordinal))
+            return new StorageSettingsDto { StorageLocations = locations, StorageLayouts = layouts };
+
+        locations[index] = to;
+        if (layouts.Remove(from, out var layout))
+            layouts[to] = layout;
+
+        var watches = await context.Watches
+            .Where(w => w.UserId == userId && w.StorageLocation == from)
+            .ToListAsync();
+        foreach (var watch in watches)
+            watch.StorageLocation = to;
+
+        user.StorageLocationsJson = JsonSerializer.Serialize(locations);
+        user.StorageLayoutsJson = JsonSerializer.Serialize(layouts);
+        await context.SaveChangesAsync();
+        return new StorageSettingsDto { StorageLocations = locations, StorageLayouts = layouts };
+    }
+
     private async Task EnsureWatchesFitAsync(int userId, Dictionary<string, StorageLayoutDto> layouts)
     {
         foreach (var (location, layout) in layouts)

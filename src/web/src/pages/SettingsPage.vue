@@ -116,7 +116,20 @@
           <label class="text-sm text-text-secondary mb-2 block">Storage Locations</label>
           <div v-if="storageLocations.length" class="space-y-2 mb-3">
             <div v-for="location in storageLocations" :key="location" class="flex flex-wrap items-center gap-3 px-3 py-2 bg-bg-surface border border-border rounded-lg text-sm text-text-secondary">
-              <span class="flex-1 min-w-[8rem] text-text">{{ location }}</span>
+              <form v-if="renamingLocation === location" @submit.prevent="confirmRenameStorageLocation" class="flex-1 min-w-[8rem] flex items-center gap-2">
+                <input
+                  v-model="renameValue"
+                  type="text"
+                  maxlength="100"
+                  :aria-label="`New name for ${location}`"
+                  class="flex-1 min-w-0 px-2 py-1 bg-bg-card border border-border rounded text-text focus:outline-none focus:border-accent"
+                  @keydown.esc.prevent="cancelRenameStorageLocation"
+                />
+                <button type="submit" :disabled="!renameValue.trim() || renamingBusy" class="text-xs text-accent hover:underline disabled:opacity-50">{{ renamingBusy ? 'Saving...' : 'Save' }}</button>
+                <button type="button" @click="cancelRenameStorageLocation" class="text-xs text-text-muted hover:text-text">Cancel</button>
+              </form>
+              <span v-else class="flex-1 min-w-[8rem] text-text">{{ location }}</span>
+              <button v-if="renamingLocation !== location" type="button" @click="startRenameStorageLocation(location)" class="text-xs text-text-muted hover:text-accent transition-colors" :aria-label="`Rename ${location}`">Rename</button>
               <label class="inline-flex items-center gap-1 text-xs">
                 Rows
                 <input type="number" min="1" max="12" :value="storageLayouts[location]?.rows ?? ''" @input="setLayoutDimension(location, 'rows', $event)" class="w-16 px-2 py-1 bg-bg-card border border-border rounded text-text" />
@@ -385,6 +398,10 @@ const storageLayouts = ref<Record<string, { rows?: number; columns?: number }>>(
 const newStorageLocation = ref('')
 const savingStorageLocations = ref(false)
 const storageLocationsMsg = ref('')
+const savedStorageLocations = ref<string[]>([])
+const renamingLocation = ref<string | null>(null)
+const renameValue = ref('')
+const renamingBusy = ref(false)
 
 // Profile
 const newUsername = ref('')
@@ -428,6 +445,7 @@ onMounted(async () => {
     profileImage.value = meResp.data.profileImage || null
     storageLocations.value = [...(meResp.data.storageLocations || [])]
     storageLayouts.value = { ...(meResp.data.storageLayouts || {}) }
+    savedStorageLocations.value = [...storageLocations.value]
     apiKeys.value = keysResp.data
     oidcProviders.value = oidcProvidersResp.data
     linkedOidcProviders.value = linkedOidcResp.data
@@ -452,6 +470,60 @@ function removeStorageLocation(location: string) {
     Object.entries(storageLayouts.value).filter(([name]) => name !== location),
   )
   storageLocationsMsg.value = ''
+}
+
+function startRenameStorageLocation(location: string) {
+  renamingLocation.value = location
+  renameValue.value = location
+  storageLocationsMsg.value = ''
+}
+
+function cancelRenameStorageLocation() {
+  renamingLocation.value = null
+  renameValue.value = ''
+}
+
+function applyLocalRename(from: string, to: string) {
+  storageLocations.value = storageLocations.value.map(l => (l === from ? to : l))
+  storageLayouts.value = Object.fromEntries(
+    Object.entries(storageLayouts.value).map(([name, layout]) => [name === from ? to : name, layout]),
+  )
+}
+
+// Saved locations are renamed on the server immediately so the watches stored there move
+// with them; locations only added locally are renamed in place and saved with the list.
+async function confirmRenameStorageLocation() {
+  const from = renamingLocation.value
+  const to = renameValue.value.trim()
+  if (!from || !to) return
+  if (to === from) {
+    cancelRenameStorageLocation()
+    return
+  }
+  if (storageLocations.value.some(l => l !== from && l.toLowerCase() === to.toLowerCase())) {
+    storageLocationsMsg.value = `Error: a location named "${to}" already exists`
+    return
+  }
+
+  if (!savedStorageLocations.value.includes(from)) {
+    applyLocalRename(from, to)
+    cancelRenameStorageLocation()
+    return
+  }
+
+  renamingBusy.value = true
+  try {
+    const { data } = await api.put<StorageSettings>('/api/auth/storage-locations/rename', { from, to })
+    applyLocalRename(from, to)
+    savedStorageLocations.value = [...data.storageLocations]
+    storageLocationsMsg.value = `Renamed "${from}" to "${to}"`
+    cancelRenameStorageLocation()
+  } catch (e) {
+    const apiError = (e as { response?: { data?: { error?: string } } }).response?.data?.error
+    storageLocationsMsg.value = `Error renaming location${apiError ? `: ${apiError}` : ''}`
+  } finally {
+    renamingBusy.value = false
+  }
 }
 
 function setLayoutDimension(location: string, dimension: 'rows' | 'columns', event: Event) {
@@ -479,6 +551,7 @@ async function saveStorageLocations() {
     })
     storageLocations.value = data.storageLocations
     storageLayouts.value = { ...data.storageLayouts }
+    savedStorageLocations.value = [...data.storageLocations]
     storageLocationsMsg.value = 'Locations saved'
   } catch (e) {
     const apiError = (e as { response?: { data?: { error?: string } } }).response?.data?.error
