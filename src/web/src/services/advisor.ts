@@ -1,4 +1,5 @@
 import { api } from './api'
+import { awaitJob } from './jobs'
 import type {
   AdvisorChatState,
   AdvisorFeedbackKind,
@@ -16,6 +17,26 @@ export async function startAdvisorSession(): Promise<AdvisorChatState> {
   return data
 }
 
+export async function getAdvisorSession(sessionId: number): Promise<AdvisorChatState> {
+  const { data } = await api.get<AdvisorChatState>(`/api/advisor/sessions/${sessionId}`)
+  return data
+}
+
+/**
+ * Waits out a reply generating in the background, such as one started before a
+ * reload, then reads the conversation with it saved.
+ */
+export async function waitForAdvisorReply(state: AdvisorChatState): Promise<AdvisorChatState> {
+  if (!state.pendingReply) return state
+  await awaitJob(state.pendingReply)
+  return getAdvisorSession(state.session.id)
+}
+
+/**
+ * Sends a message and resolves once the reply is stored. The server answers the
+ * POST at once and generates the reply as a background job, so a slow model
+ * cannot outlast the connection and lose the answer.
+ */
 export async function sendAdvisorMessage(
   sessionId: number,
   message: string,
@@ -24,7 +45,7 @@ export async function sendAdvisorMessage(
     `/api/advisor/sessions/${sessionId}/messages`,
     { message },
   )
-  return data
+  return waitForAdvisorReply(data)
 }
 
 export async function saveAdvisorFeedback(

@@ -150,6 +150,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import axios from 'axios'
+import { GenerationError } from '@/utils/backgroundJob'
 import type { WatchRecommendation, WatchRecommendationRequest } from '@/types'
 import { imageUrl } from '@/services/watches'
 import { recommendWatch } from '@/services/recommendations'
@@ -190,7 +191,9 @@ async function getRecommendation() {
       occasion: form.occasion === 'Other' ? customOccasion.value : form.occasion,
     })
   } catch (error: unknown) {
-    if (axios.isAxiosError(error)) {
+    if (error instanceof GenerationError) {
+      errorMessage.value = error.message
+    } else if (axios.isAxiosError(error)) {
       errorMessage.value = error.response?.data?.error
         || (error.response?.status === 429
           ? 'Too many recommendations requested. Please wait a moment.'

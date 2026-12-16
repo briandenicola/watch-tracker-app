@@ -16,8 +16,7 @@ public class AdminController(
     IAppSettingsService appSettings,
     IOidcService oidcService,
     IWatchAnalysisService analysisService,
-    IResaleValueRefreshService resaleRefreshService,
-    IBackgroundTaskQueue taskQueue,
+    BackgroundAiJobs jobs,
     ISearXngTestClient searXngTestClient,
     DynamicConfigurationProvider dynamicConfig,
     ILogger<AdminController> logger) : ControllerBase
@@ -195,20 +194,31 @@ public class AdminController(
         return Ok(new ConnectionTestResultDto { Success = success, Message = message });
     }
 
+    /// <summary>
+    /// Starts a refresh of every watch due one and answers 202 with the job; the
+    /// summary arrives as its result over the job hub. Asking again while one
+    /// runs returns that job.
+    /// </summary>
     [HttpPost("resale-values/refresh-all")]
     [EnableRateLimiting("resale-refresh")]
-    [ProducesResponseType(StatusCodes.Status202Accepted)]
-    public IActionResult RefreshAllResaleValues()
+    [ProducesResponseType(typeof(AiJobStatusDto), StatusCodes.Status202Accepted)]
+    public ActionResult<AiJobStatusDto> RefreshAllResaleValues()
     {
-        taskQueue.QueueBackgroundWorkItem(async (services, workCt) =>
-        {
-            var refreshService = services.GetRequiredService<IResaleValueRefreshService>();
-            var summary = await refreshService.RefreshAllNowAsync(workCt);
-            logger.LogInformation(
-                "Resale value refresh (admin-triggered) finished: {Refreshed}/{Due} refreshed, {Skipped} skipped, {Failed} failed.",
-                summary.Refreshed, summary.Due, summary.Skipped, summary.Failed);
-        });
-
-        return Accepted(new { message = "Resale value refresh queued for all watches. Check individual watches or the server logs for results." });
+        var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        var (job, _) = jobs.Start(
+            userId,
+            "resale-refresh-all",
+            async (services, workCt) =>
+            {
+                var summary = await services
+                    .GetRequiredService<IResaleValueRefreshService>()
+                    .RefreshAllNowAsync(workCt);
+                logger.LogInformation(
+                    "Resale value refresh (admin-triggered) finished: {Refreshed}/{Due} refreshed, {Skipped} skipped, {Failed} failed.",
+                    summary.Refreshed, summary.Due, summary.Skipped, summary.Failed);
+                return summary;
+            },
+            "resale-all");
+        return Accepted(job);
     }
 }

@@ -1,5 +1,7 @@
 import { api } from './api'
+import { awaitJob } from './jobs'
 import type {
+  AiJobStatus, ResaleRefreshSummary,
   Watch, CreateWatch, UpdateWatch, WearLog, ResaleValueEntry, CreateResaleValueEntry,
   UpdateWatchDisposition, WatchAnalysisResult, ApplyAnalysisResult,
   WishlistExtractionResult, RecordWearOptions, PriceAlert, PriceMonitoring,
@@ -30,12 +32,10 @@ export async function createWatch(watch: CreateWatch): Promise<Watch> {
   return data
 }
 
+/** Reads a product page as a background job and resolves with what it found. */
 export async function extractWishlistUrl(url: string): Promise<WishlistExtractionResult> {
-  const { data } = await api.post<WishlistExtractionResult>(
-    '/api/watches/wishlist/extract',
-    { url },
-  )
-  return data
+  const { data } = await api.post<AiJobStatus>('/api/watches/wishlist/extract', { url })
+  return awaitJob<WishlistExtractionResult>(data)
 }
 
 // Every field PUT /api/watches/{id} accepts. Typed as a record over UpdateWatch's
@@ -166,8 +166,8 @@ export async function removeBackground(watchId: number, imageId: number): Promis
 
 /** Describes the watch and proposes values for its empty fields. Writes only the description. */
 export async function analyzeWatch(watchId: number): Promise<WatchAnalysisResult> {
-  const { data } = await api.post<WatchAnalysisResult>(`/api/watches/${watchId}/analyze`)
-  return data
+  const { data } = await api.post<AiJobStatus>(`/api/watches/${watchId}/analyze`)
+  return awaitJob<WatchAnalysisResult>(data)
 }
 
 /** Writes the suggested values the owner ticked. */
@@ -206,9 +206,16 @@ export async function deleteResaleValueEntry(entryId: number): Promise<void> {
   await api.delete(`/api/watches/resale-history/${entryId}`)
 }
 
-export async function refreshResaleValue(watchId: number): Promise<Watch> {
-  const { data } = await api.post<Watch>(`/api/watches/${watchId}/resale-value/refresh`)
-  return data
+/** Refreshes the resale value as a background job; resolves with the updated watch. */
+export async function refreshResaleValue(watchId: number): Promise<Watch | null> {
+  const { data } = await api.post<AiJobStatus>(`/api/watches/${watchId}/resale-value/refresh`)
+  return awaitJob<Watch | null>(data)
+}
+
+/** Refreshes every watch due one, as a background job; resolves with the tally. */
+export async function refreshAllResaleValues(): Promise<ResaleRefreshSummary> {
+  const { data } = await api.post<AiJobStatus>('/api/admin/resale-values/refresh-all')
+  return awaitJob<ResaleRefreshSummary>(data)
 }
 
 export async function updatePriceMonitoring(

@@ -24,10 +24,16 @@ export default defineConfig({
         ],
       },
       workbox: {
-        navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//],
+        navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//, /^\/hubs\//],
         runtimeCaching: [
           {
             urlPattern: ({ url }) => url.pathname.startsWith('/api/advisor/watchpatrol'),
+            handler: 'NetworkOnly',
+          },
+          {
+            // A cached "still running" job would leave a page waiting on news it
+            // already has; job status is only worth reading fresh.
+            urlPattern: ({ url }) => url.pathname.startsWith('/api/jobs'),
             handler: 'NetworkOnly',
           },
           {
@@ -54,6 +60,7 @@ export default defineConfig({
     proxy: {
       '/api': { target: 'http://localhost:5062', changeOrigin: true },
       '/uploads': { target: 'http://localhost:5062', changeOrigin: true },
+      '/hubs': { target: 'http://localhost:5062', changeOrigin: true, ws: true },
       // A share link is rendered by Vite in dev, except for ?format=json, which
       // only the API can answer — so that one variant is proxied through.
       '/s': {

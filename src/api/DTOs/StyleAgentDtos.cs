@@ -47,6 +47,9 @@ public class StyleChatStateDto
     public required StyleSessionDto Session { get; set; }
     public List<StyleRecommendationDto> Memory { get; set; } = [];
     public List<string> FollowUps { get; set; } = [];
+
+    /// <summary>The reply being generated for this watch, or the last one that failed.</summary>
+    public AiJobStatusDto? PendingReply { get; set; }
 }
 
 public class SendStyleMessageDto

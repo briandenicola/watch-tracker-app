@@ -405,6 +405,7 @@ export interface StyleChatState {
   session: StyleSession
   memory: StyleRecommendation[]
   followUps: string[]
+  pendingReply?: AiJobStatus | null
 }
 
 export interface SendStyleMessage {
@@ -485,10 +486,26 @@ export interface AdvisorSession {
   updatedAt: string
 }
 
+/**
+ * A background AI job. Updates are pushed over the job hub; the result is set
+ * once it finishes, for work whose result is not stored anywhere else.
+ */
+export interface AiJobStatus {
+  id: string
+  kind: string
+  running: boolean
+  error?: string | null
+  message?: string | null
+  result?: unknown
+  startedAt: string
+  finishedAt?: string | null
+}
+
 export interface AdvisorChatState {
   configured: boolean
   configurationHint?: string | null
   session: AdvisorSession
+  pendingReply?: AiJobStatus | null
 }
 
 /** A value the AI analysis proposes for a field the watch has no value for. */
@@ -744,6 +761,8 @@ export interface CollectionReviewState {
   configured: boolean
   configurationHint?: string | null
   review?: CollectionReview | null
+  reviewJob?: AiJobStatus | null
+  candidatesJob?: AiJobStatus | null
 }
 
 export interface Label {

@@ -13,6 +13,7 @@ namespace WatchTracker.Api.Controllers;
 [Authorize]
 public class StyleController(
     IStyleAgentService styleAgent,
+    BackgroundAiJobs jobs,
     ILogger<StyleController> logger) : ControllerBase
 {
     private int UserId => int.Parse(
@@ -24,30 +25,42 @@ public class StyleController(
     public async Task<ActionResult<StyleChatStateDto>> GetState(int watchId, CancellationToken ct)
     {
         var state = await styleAgent.GetStateAsync(watchId, UserId, ct);
-        return state is null ? NotFound() : Ok(state);
+        return state is null ? NotFound() : Ok(WithPendingReply(watchId, state));
     }
 
+    /// <summary>
+    /// Starts the agent's reply in the background and answers at once; the turn
+    /// is saved with the reply. The page waits on <c>pendingReply</c> (pushed over
+    /// the job hub) and then reads <see cref="GetState"/>, so a reply slower than
+    /// the proxy's timeout is no longer lost.
+    /// </summary>
     [HttpPost("messages")]
     [EnableRateLimiting("style-agent")]
-    [ProducesResponseType(typeof(StyleChatStateDto), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(StyleChatStateDto), StatusCodes.Status202Accepted)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<ActionResult<StyleChatStateDto>> SendMessage(
         int watchId, SendStyleMessageDto dto, CancellationToken ct)
     {
-        try
+        var userId = UserId;
+        if (await styleAgent.GetStateAsync(watchId, userId, ct) is null) return NotFound();
+
+        var (_, started) = jobs.StartDiscardingResult(
+            userId,
+            "style-reply",
+            (services, jobCt) => services
+                .GetRequiredService<IStyleAgentService>()
+                .SendMessageAsync(watchId, userId, dto, jobCt),
+            Scope(watchId),
+            string.IsNullOrWhiteSpace(dto.Message) ? null : dto.Message.Trim());
+        if (!started)
         {
-            var state = await styleAgent.SendMessageAsync(watchId, UserId, dto, ct);
-            return state is null ? NotFound() : Ok(state);
+            logger.LogWarning("A style agent message arrived while a reply was still being generated.");
+            return Conflict(new { error = "The style agent is still answering. Wait for it to finish." });
         }
-        catch (InvalidOperationException ex)
-        {
-            // The reason can carry provider text, so it rides at Debug with the
-            // user it belongs to; Warning records only that a request failed.
-            logger.LogWarning("A style agent request was rejected.");
-            logger.LogDebug(ex, "Style agent request for user {UserId} was rejected: {Reason}", UserId, ex.Message);
-            return BadRequest(new { error = ex.Message });
-        }
+
+        var state = await styleAgent.GetStateAsync(watchId, userId, ct);
+        return state is null ? NotFound() : Accepted(WithPendingReply(watchId, state));
     }
 
     [HttpPost("sessions")]
@@ -78,5 +91,13 @@ public class StyleController(
     {
         var forgotten = await styleAgent.ForgetRecommendationAsync(watchId, recommendationId, UserId, ct);
         return forgotten ? NoContent() : NotFound();
+    }
+
+    private static string Scope(int watchId) => $"style:{watchId}";
+
+    private StyleChatStateDto WithPendingReply(int watchId, StyleChatStateDto state)
+    {
+        state.PendingReply = jobs.FindByScope(UserId, Scope(watchId));
+        return state;
     }
 }
