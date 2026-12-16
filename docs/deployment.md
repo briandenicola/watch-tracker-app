@@ -27,6 +27,18 @@ file the migration cannot find on disk is logged and left alone.
 Migrations run when the API starts. A failed migration prevents readiness, so
 do not route traffic until the readiness check succeeds.
 
+### AI generation behind a proxy
+
+The collection review, candidate search and Collection Advisor replies can take
+minutes on a local Ollama model. They run on the server in the background: the
+request that starts one returns `202 Accepted` at once, and the page polls for
+the result. A proxy read timeout or a phone dropping its connection therefore
+no longer cancels the generation, and its result is saved either way.
+
+Status is held in memory, so restarting the container abandons any generation
+in progress. Polling requests are short, so no proxy timeout needs raising for
+them.
+
 ## Backup and rollback
 
 Back up both named volumes before deployment. To roll back application code,

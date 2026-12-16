@@ -267,6 +267,8 @@ builder.Services.AddScoped<IResaleValueService, ResaleValueService>();
 builder.Services.AddScoped<ICollectionProfileService, CollectionProfileService>();
 builder.Services.AddScoped<IRecommendationWishlistService, RecommendationWishlistService>();
 builder.Services.AddScoped<ICollectionAdvisorService, CollectionAdvisorService>();
+// Review, candidate and advisor generation outlive the request that starts them.
+builder.Services.AddSingleton<BackgroundAiJobs>();
 builder.Services.AddHttpClient<ICollectionReviewService, CollectionReviewService>()
     .ConfigureHttpClient(c => c.Timeout =
         CollectionReviewService.MaxExecutionTime + TimeSpan.FromSeconds(30));

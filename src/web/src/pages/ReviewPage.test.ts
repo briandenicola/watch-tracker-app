@@ -7,6 +7,8 @@ const reviewApi = vi.hoisted(() => ({
   getCollectionReview: vi.fn(),
   generateCollectionReview: vi.fn(),
   generateCandidates: vi.fn(),
+  waitForCollectionReview: vi.fn(),
+  waitForCandidates: vi.fn(),
   addCandidateToWishlist: vi.fn(),
 }))
 
@@ -88,6 +90,12 @@ const candidate = {
   reasons: ['Answers the sub-38mm gap.', 'Adds leather band coverage.'],
 }
 
+// The candidate search resolves with the whole review state, since the page
+// reads it back from the server once the background search finishes.
+function withCandidates(candidates: NonNullable<CollectionReviewState['review']>['candidates']): CollectionReviewState {
+  return { ...reviewed, review: { ...reviewed.review!, candidates } }
+}
+
 describe('ReviewPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -145,12 +153,12 @@ describe('ReviewPage', () => {
 
   it('renders a candidate card with its listing facts and the model line', async () => {
     reviewApi.getCollectionReview.mockResolvedValue(reviewed)
-    reviewApi.generateCandidates.mockResolvedValue({
+    reviewApi.generateCandidates.mockResolvedValue(withCandidates({
       candidates: [candidate],
       marketplaceStatus: [{ provider: 'eBay', status: 'Success' }],
       generatedAt: '2026-08-26T12:30:00Z',
       droppedStaleListings: false,
-    })
+    }))
     const wrapper = mount(ReviewPage, {
       global: { stubs: { RouterLink: { template: '<a><slot /></a>' }, AppIcon: true } },
     })
@@ -167,12 +175,12 @@ describe('ReviewPage', () => {
 
   it('says a marketplace is unconfigured rather than showing an empty list', async () => {
     reviewApi.getCollectionReview.mockResolvedValue(reviewed)
-    reviewApi.generateCandidates.mockResolvedValue({
+    reviewApi.generateCandidates.mockResolvedValue(withCandidates({
       candidates: [],
       marketplaceStatus: [{ provider: 'eBay', status: 'NotConfigured' }],
       generatedAt: '2026-08-26T12:30:00Z',
       droppedStaleListings: false,
-    })
+    }))
     const wrapper = mount(ReviewPage, {
       global: { stubs: { RouterLink: { template: '<a><slot /></a>' }, AppIcon: true } },
     })
@@ -186,12 +194,12 @@ describe('ReviewPage', () => {
 
   it('reports what happened when a candidate is added to the wish list', async () => {
     reviewApi.getCollectionReview.mockResolvedValue(reviewed)
-    reviewApi.generateCandidates.mockResolvedValue({
+    reviewApi.generateCandidates.mockResolvedValue(withCandidates({
       candidates: [candidate],
       marketplaceStatus: [{ provider: 'eBay', status: 'Success' }],
       generatedAt: '2026-08-26T12:30:00Z',
       droppedStaleListings: false,
-    })
+    }))
     reviewApi.addCandidateToWishlist.mockResolvedValue({
       added: true,
       watchId: 12,
@@ -223,5 +231,34 @@ describe('ReviewPage', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('Add at least 2 watches')
+  })
+
+  it('picks a review that is still generating back up after a reload', async () => {
+    reviewApi.getCollectionReview.mockResolvedValue({
+      ...reviewed,
+      reviewJob: { running: true, startedAt: '2026-08-26T12:00:00Z' },
+    })
+    reviewApi.waitForCollectionReview.mockResolvedValue(reviewed)
+    const wrapper = mount(ReviewPage, { global: { stubs: { RouterLink: true, AppIcon: true } } })
+    await flushPromises()
+
+    expect(reviewApi.waitForCollectionReview).toHaveBeenCalled()
+    expect(reviewApi.generateCollectionReview).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('A focused collection with one clear gap.')
+  })
+
+  it('shows why a background review failed', async () => {
+    const { GenerationError } = await import('@/utils/backgroundJob')
+    reviewApi.getCollectionReview.mockResolvedValue({ configured: true, review: null })
+    reviewApi.generateCollectionReview.mockRejectedValue(
+      new GenerationError('The collection review took too long to generate.'),
+    )
+    const wrapper = mount(ReviewPage, { global: { stubs: { RouterLink: true, AppIcon: true } } })
+    await flushPromises()
+
+    await wrapper.find('button').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('The collection review took too long to generate.')
   })
 })

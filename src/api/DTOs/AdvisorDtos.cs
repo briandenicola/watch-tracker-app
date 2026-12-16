@@ -116,6 +116,12 @@ public class AdvisorChatStateDto
     public bool Configured { get; set; }
     public string? ConfigurationHint { get; set; }
     public required AdvisorSessionDto Session { get; set; }
+
+    /// <summary>
+    /// The reply being generated for this session, or the last one that failed.
+    /// Null when nothing has been asked since the server started.
+    /// </summary>
+    public AiJobStatusDto? PendingReply { get; set; }
 }
 
 public class SendAdvisorMessageDto

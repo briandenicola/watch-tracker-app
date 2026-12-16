@@ -341,7 +341,10 @@ import {
   generateCandidates,
   generateCollectionReview,
   getCollectionReview,
+  waitForCandidates,
+  waitForCollectionReview,
 } from '@/services/review'
+import { GenerationError } from '@/utils/backgroundJob'
 import { useAuthStore } from '@/stores/auth'
 import { formatInstant } from '@/utils/dateTime'
 import { serverMessage } from '@/utils/serverMessage'
@@ -463,6 +466,7 @@ function barWidth(count: number, total: number): number {
 }
 
 function requestError(error: unknown, fallback: string): string {
+  if (error instanceof GenerationError) return error.message
   if (!axios.isAxiosError(error)) return fallback
   if (error.response?.status === 429) {
     return 'That is a lot of reviews at once. Give it a minute and try again.'
@@ -485,14 +489,19 @@ async function load() {
   } finally {
     loading.value = false
   }
+
+  // Generation runs on the server, so a reload mid-review picks it back up
+  // instead of offering to start another.
+  const current = state.value
+  if (current?.reviewJob?.running) void runReview(() => waitForCollectionReview(current))
+  if (current?.candidatesJob?.running) void runCandidateSearch(() => waitForCandidates(current))
 }
 
-async function generate() {
-  if (!canGenerate.value) return
+async function runReview(work: () => Promise<CollectionReviewState>) {
   generating.value = true
   errorMessage.value = ''
   try {
-    state.value = await generateCollectionReview()
+    state.value = await work()
   } catch (error: unknown) {
     errorMessage.value = requestError(error, 'Unable to review your collection right now.')
   } finally {
@@ -500,18 +509,27 @@ async function generate() {
   }
 }
 
-async function findCandidates() {
-  if (!canFindCandidates.value || !review.value) return
+async function runCandidateSearch(work: () => Promise<CollectionReviewState>) {
   findingCandidates.value = true
   candidateError.value = ''
   addStatus.value = {}
   try {
-    review.value.candidates = await generateCandidates()
+    state.value = await work()
   } catch (error: unknown) {
     candidateError.value = requestError(error, 'Unable to search for candidates right now.')
   } finally {
     findingCandidates.value = false
   }
+}
+
+async function generate() {
+  if (!canGenerate.value) return
+  await runReview(generateCollectionReview)
+}
+
+async function findCandidates() {
+  if (!canFindCandidates.value || !review.value) return
+  await runCandidateSearch(() => generateCandidates())
 }
 
 async function addToWishlist(card: AdvisorRecommendationCard) {

@@ -485,10 +485,20 @@ export interface AdvisorSession {
   updatedAt: string
 }
 
+/** Where a background AI generation stands; the page polls until it stops running. */
+export interface AiJobStatus {
+  running: boolean
+  error?: string | null
+  message?: string | null
+  startedAt: string
+  finishedAt?: string | null
+}
+
 export interface AdvisorChatState {
   configured: boolean
   configurationHint?: string | null
   session: AdvisorSession
+  pendingReply?: AiJobStatus | null
 }
 
 /** A value the AI analysis proposes for a field the watch has no value for. */
@@ -744,6 +754,8 @@ export interface CollectionReviewState {
   configured: boolean
   configurationHint?: string | null
   review?: CollectionReview | null
+  reviewJob?: AiJobStatus | null
+  candidatesJob?: AiJobStatus | null
 }
 
 export interface Label {

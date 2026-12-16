@@ -7,6 +7,7 @@ const advisorApi = vi.hoisted(() => ({
   getAdvisorChat: vi.fn(),
   startAdvisorSession: vi.fn(),
   sendAdvisorMessage: vi.fn(),
+  waitForAdvisorReply: vi.fn(),
   saveAdvisorFeedback: vi.fn(),
   removeAdvisorFeedback: vi.fn(),
   addAdvisorRecommendationToWishlist: vi.fn(),
@@ -114,6 +115,52 @@ describe('Advisor recommendation actions', () => {
 
     expect(advisorApi.removeAdvisorFeedback).toHaveBeenCalledWith(44)
     expect(wrapper.text()).toContain('Feedback cleared.')
+  })
+})
+
+describe('Advisor replies generated in the background', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('shows the question and waits for a reply that was running before a reload', async () => {
+    let finish!: (state: AdvisorChatState) => void
+    advisorApi.getAdvisorChat.mockResolvedValue({
+      ...structuredClone(chatState),
+      pendingReply: { running: true, message: 'Any coin-dial watches?', startedAt: '2026-08-21T12:02:00Z' },
+    })
+    advisorApi.waitForAdvisorReply.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    const wrapper = mount(AdvisorPage)
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="pending-message"]').text()).toBe('Any coin-dial watches?')
+    expect(wrapper.text()).toContain('Checking your collection and approved sources')
+
+    finish(structuredClone(chatState))
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="pending-message"]').exists()).toBe(false)
+    expect(advisorApi.sendAdvisorMessage).not.toHaveBeenCalled()
+  })
+
+  it('shows why a background reply failed and offers to try again', async () => {
+    const { GenerationError } = await import('@/utils/backgroundJob')
+    advisorApi.getAdvisorChat.mockResolvedValue(structuredClone(chatState))
+    advisorApi.sendAdvisorMessage.mockRejectedValue(
+      new GenerationError('The collection advisor returned an empty response.'),
+    )
+    const wrapper = mount(AdvisorPage)
+    await flushPromises()
+
+    await wrapper.get('#advisor-message').setValue('Any coin-dial watches?')
+    await findButton(wrapper, 'Send').trigger('click')
+    await flushPromises()
+
+    expect(advisorApi.sendAdvisorMessage).toHaveBeenCalledWith(3, 'Any coin-dial watches?')
+    expect(wrapper.text()).toContain('The collection advisor returned an empty response.')
+    expect(findButton(wrapper, 'Try again').exists()).toBe(true)
+    expect((wrapper.get('#advisor-message').element as HTMLTextAreaElement).value)
+      .toBe('Any coin-dial watches?')
   })
 })
 

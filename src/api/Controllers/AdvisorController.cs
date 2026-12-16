@@ -12,6 +12,7 @@ namespace WatchTracker.Api.Controllers;
 [Authorize]
 public class AdvisorController(
     ICollectionAdvisorService advisor,
+    BackgroundAiJobs jobs,
     ILogger<AdvisorController> logger) : ControllerBase
 {
     private int UserId => int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
@@ -19,7 +20,7 @@ public class AdvisorController(
     [HttpGet]
     [ProducesResponseType(typeof(AdvisorChatStateDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<AdvisorChatStateDto>> GetCurrent(CancellationToken ct) =>
-        Ok(await advisor.GetCurrentStateAsync(UserId, ct));
+        Ok(WithPendingReply(await advisor.GetCurrentStateAsync(UserId, ct)));
 
     [HttpGet("sessions/{sessionId:int}")]
     [ProducesResponseType(typeof(AdvisorChatStateDto), StatusCodes.Status200OK)]
@@ -29,7 +30,7 @@ public class AdvisorController(
         CancellationToken ct)
     {
         var state = await advisor.GetStateAsync(sessionId, UserId, ct);
-        return state is null ? NotFound() : Ok(state);
+        return state is null ? NotFound() : Ok(WithPendingReply(state));
     }
 
     [HttpPost("sessions")]
@@ -40,34 +41,49 @@ public class AdvisorController(
         return CreatedAtAction(nameof(GetSession), new { sessionId = state.Session.Id }, state);
     }
 
+    /// <summary>
+    /// Starts the advisor's reply in the background and answers at once. The
+    /// question and reply are saved together when the reply is done; the page
+    /// polls <see cref="GetSession"/> until <c>pendingReply.running</c> is false.
+    /// A reply can take longer than a proxy or a phone keeps a request open, and
+    /// when it was tied to the request a dropped connection threw it away.
+    /// </summary>
     [HttpPost("sessions/{sessionId:int}/messages")]
     [EnableRateLimiting("collection-advisor")]
-    [ProducesResponseType(typeof(AdvisorChatStateDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(AdvisorChatStateDto), StatusCodes.Status202Accepted)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<ActionResult<AdvisorChatStateDto>> SendMessage(
         int sessionId,
         SendAdvisorMessageDto dto,
         CancellationToken ct)
     {
-        try
+        var userId = UserId;
+        if (await advisor.GetStateAsync(sessionId, userId, ct) is null) return NotFound();
+
+        var message = dto.Message.Trim();
+        if (message.Length == 0)
+            return BadRequest(new { error = "Type a message before sending." });
+
+        var key = BackgroundAiJobs.AdvisorKey(userId, sessionId);
+        var started = jobs.TryStart(
+            key,
+            "advisor reply",
+            (services, jobCt) => services
+                .GetRequiredService<ICollectionAdvisorService>()
+                .SendMessageAsync(sessionId, userId, new SendAdvisorMessageDto { Message = message }, jobCt),
+            message);
+        if (!started)
         {
-            var state = await advisor.SendMessageAsync(sessionId, UserId, dto, ct);
-            return state is null ? NotFound() : Ok(state);
+            logger.LogWarning("An advisor message arrived while a reply was still being generated.");
+            return Conflict(new { error = "The advisor is still answering your last message. Wait for it to finish." });
         }
-        catch (InvalidOperationException ex)
-        {
-            // A 400 carries its reason to the user but used to leave no trace here,
-            // so a failing advisor looked identical to a healthy one in the log.
-            logger.LogWarning("An advisor message was rejected.");
-            logger.LogDebug(
-                ex,
-                "Advisor message in session {SessionId} for user {UserId} was rejected: {Reason}",
-                sessionId,
-                UserId,
-                ex.Message);
-            return BadRequest(new { error = ex.Message });
-        }
+
+        var state = await advisor.GetStateAsync(sessionId, userId, ct);
+        if (state is null) return NotFound();
+        state.PendingReply = jobs.Get(key);
+        return Accepted(state);
     }
 
     [HttpPut("messages/{messageId:int}/feedback")]
@@ -102,5 +118,11 @@ public class AdvisorController(
         return result.Added
             ? Created($"/api/watches/{result.WatchId}", result)
             : Ok(result);
+    }
+
+    private AdvisorChatStateDto WithPendingReply(AdvisorChatStateDto state)
+    {
+        state.PendingReply = jobs.Get(BackgroundAiJobs.AdvisorKey(UserId, state.Session.Id));
+        return state;
     }
 }

@@ -257,6 +257,12 @@
             </div>
           </article>
 
+          <div v-if="sending && pendingMessage" class="flex justify-end">
+            <div class="user-message max-w-[92%] sm:max-w-[82%]" data-test="pending-message">
+              <p class="whitespace-pre-wrap text-sm leading-6">{{ pendingMessage }}</p>
+            </div>
+          </div>
+
           <div v-if="sending" class="flex justify-start">
             <div class="assistant-message text-sm text-text-muted">
               <span class="inline-flex items-center gap-2">
@@ -333,7 +339,9 @@ import {
   saveAdvisorFeedback,
   sendAdvisorMessage,
   startAdvisorSession,
+  waitForAdvisorReply,
 } from '@/services/advisor'
+import { GenerationError } from '@/utils/backgroundJob'
 import { useAuthStore } from '@/stores/auth'
 import { formatInstant } from '@/utils/dateTime'
 import { renderMarkdown } from '@/utils/markdown'
@@ -358,6 +366,9 @@ const sending = ref(false)
 const draft = ref('')
 const errorMessage = ref('')
 const retryMessage = ref('')
+// The question being answered. It is saved with the reply, so until then the
+// transcript would not show it.
+const pendingMessage = ref('')
 const loadFailed = ref(false)
 const transcriptEl = ref<HTMLElement | null>(null)
 const composerEl = ref<HTMLTextAreaElement | null>(null)
@@ -403,6 +414,13 @@ async function load() {
   } finally {
     loading.value = false
   }
+
+  // A reply generates on the server whether or not this page is open, so a
+  // reload while it runs waits for it rather than losing track of it.
+  const current = state.value
+  if (current?.pendingReply?.running) {
+    void awaitReply(current.pendingReply.message ?? '', () => waitForAdvisorReply(current))
+  }
 }
 
 async function startOver() {
@@ -426,24 +444,35 @@ async function send(prefill?: string) {
   const message = (prefill ?? draft.value).trim()
   if (!message) return
 
+  if (!prefill) draft.value = ''
+  const sessionId = state.value.session.id
+  const failed = await awaitReply(message, () => sendAdvisorMessage(sessionId, message))
+  if (failed && !prefill) draft.value = message
+}
+
+/** Shows `message` as pending until `work` settles. Returns true if it failed. */
+async function awaitReply(message: string, work: () => Promise<AdvisorChatState>): Promise<boolean> {
   sending.value = true
+  pendingMessage.value = message
   errorMessage.value = ''
   retryMessage.value = ''
-  if (!prefill) draft.value = ''
   scrollToBottom()
   try {
-    apply(await sendAdvisorMessage(state.value.session.id, message))
+    apply(await work())
+    return false
   } catch (error: unknown) {
     errorMessage.value = requestError(error, 'The advisor could not complete that request.')
     retryMessage.value = message
-    if (!prefill) draft.value = message
+    return true
   } finally {
     sending.value = false
+    pendingMessage.value = ''
     nextTick(() => composerEl.value?.focus())
   }
 }
 
 function requestError(error: unknown, fallback: string): string {
+  if (error instanceof GenerationError) return error.message
   if (!axios.isAxiosError(error)) return fallback
   const serverError = error.response?.data?.error
   if (typeof serverError === 'string') return serverError

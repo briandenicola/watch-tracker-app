@@ -76,6 +76,12 @@ public class CollectionReviewStateDto
     public bool Configured { get; set; }
     public string? ConfigurationHint { get; set; }
     public CollectionReviewDto? Review { get; set; }
+
+    /// <summary>The review generation in progress, or the last one to finish.</summary>
+    public AiJobStatusDto? ReviewJob { get; set; }
+
+    /// <summary>The candidate search in progress, or the last one to finish.</summary>
+    public AiJobStatusDto? CandidatesJob { get; set; }
 }
 
 /// <summary>How one marketplace answered when candidates were last generated.</summary>
