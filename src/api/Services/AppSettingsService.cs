@@ -18,7 +18,6 @@ public class AppSettingsService(AppDbContext context) : IAppSettingsService
         public const string ShareLinkBaseUrl = "ShareLinkBaseUrl";
         public const string OllamaUrl = "OllamaUrl";
         public const string OllamaModel = "OllamaModel";
-        public const string AiTimeLimitMinutes = "AiTimeLimitMinutes";
         public const string BraveSearchApiKey = "BraveSearchApiKey";
         public const string ResaleValueRefreshIntervalDays = "ResaleValueRefreshIntervalDays";
         public const string PriceAlertScanIntervalHours = "PriceAlertScanIntervalHours";
@@ -44,7 +43,6 @@ public class AppSettingsService(AppDbContext context) : IAppSettingsService
         [Keys.ShareLinkBaseUrl] = "",
         [Keys.OllamaUrl] = "http://localhost:11434",
         [Keys.OllamaModel] = "",
-        [Keys.AiTimeLimitMinutes] = "0",
         [Keys.BraveSearchApiKey] = "",
         [Keys.ResaleValueRefreshIntervalDays] = "7",
         [Keys.PriceAlertScanIntervalHours] = "24",

@@ -46,6 +46,7 @@
       <p class="mt-1 text-sm text-text-muted">
         Counting coverage and gaps first, then writing it up. This can take a minute or two.
       </p>
+      <StopJobButton kinds="collection-review" class="mt-5" />
     </section>
 
     <section v-else-if="!review" class="rounded-2xl border border-border bg-bg-card px-6 py-12 text-center">
@@ -246,6 +247,7 @@
           <p class="text-sm text-text-muted">
             Searching for watches that answer the gaps, then scoring what comes back.
           </p>
+          <StopJobButton kinds="candidate-search" class="mt-4" />
         </div>
 
         <div v-else-if="candidates.length" class="mt-5 grid gap-3">
@@ -336,6 +338,7 @@ import axios from 'axios'
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import AppIcon from '@/components/icons/AppIcon.vue'
+import StopJobButton from '@/components/common/StopJobButton.vue'
 import {
   addCandidateToWishlist,
   generateCandidates,

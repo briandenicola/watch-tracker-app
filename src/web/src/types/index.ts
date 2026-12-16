@@ -382,10 +382,14 @@ export interface StyleRecommendation {
   createdAt: string
 }
 
+/** Where an assistant turn stands; a failed one's content says why. */
+export type ReplyStatus = 'Done' | 'Running' | 'Error'
+
 export interface StyleMessage {
   id: number
   role: StyleMessageRole
   content: string
+  status: ReplyStatus
   recommendation?: StyleRecommendation | null
   createdAt: string
 }
@@ -472,6 +476,7 @@ export interface AdvisorMessage {
   id: number
   role: AdvisorMessageRole
   content: string
+  status: ReplyStatus
   citations: AdvisorCitation[]
   recommendationCards: AdvisorRecommendationCard[]
   followUps: string[]

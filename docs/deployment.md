@@ -55,19 +55,25 @@ WebSocket, so SignalR puts its token in the URL, and request logs record URLs.
 The page instead asks `POST /api/jobs/hub-ticket` for a one-minute ticket that
 opens only the hub.
 
-Jobs have no time limit by default: nobody waits on the request, so a slow
-local model only costs time. An admin can set `AiTimeLimitMinutes` (under
-**Admin → Settings → Ollama Configuration**, up to 60) to stop jobs sooner.
-Separately, any single call to Ollama that runs past 61 minutes is dropped,
-since a call that long means the model is stuck rather than slow; without
-that, a hung job would hold its slot (one reply per conversation, one review
-per user) until a restart. The log records how long every job took
-(`Background collection-review job finished after 150.3 s`), which is what to
-size a limit from.
+Jobs have no time limit: nobody waits on the request, so a slow local model
+only costs time. Every page that is waiting on AI work shows a **Stop** button,
+which calls `POST /api/jobs/{id}/stop`; the job then ends with "Stopped before
+it finished." That is how a job that is taking too long, or a model that has
+hung, is given up on. The one exception is the scheduled resale refresh, which
+runs with nobody watching: its calls to Ollama are dropped after an hour. The
+log records how long every job took
+(`Background collection-review job finished after 150.3 s`).
 
-Jobs are held in memory for an hour after they finish. Restarting the container
-abandons any job in progress; the page then reports that it is no longer
-available.
+Collection Advisor and style agent replies are saved in the conversation as
+soon as the question is sent, marked as running, and finished in place as done
+or failed with the reason. A reply that was stopped, failed, or cut off by a
+restart therefore shows in the transcript with a **Try again** button, and the
+model is not shown failed exchanges as history. On startup, any reply still
+marked running is marked as interrupted, since jobs live in memory.
+
+Other jobs are held in memory for an hour after they finish. Restarting the
+container abandons any job in progress; the page then reports that it is no
+longer available.
 
 ## Backup and rollback
 

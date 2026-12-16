@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { reactive } from 'vue'
 import {
   HubConnectionBuilder,
   HubConnectionState,
@@ -35,6 +36,8 @@ let connectedAs: string | null = null
 let starting: Promise<void> | null = null
 const listeners = new Map<string, Set<Listener>>()
 const resyncs = new Set<() => void>()
+/** Jobs this page is waiting on, by id: what a Stop button can stop. */
+const waiting = reactive(new Map<string, AiJobStatus>())
 
 /**
  * The hub never sees the session token: SignalR would put it in the WebSocket
@@ -92,6 +95,26 @@ export async function stopJobUpdates(): Promise<void> {
 export async function getJob(id: string): Promise<AiJobStatus> {
   const { data } = await api.get<AiJobStatus>(`/api/jobs/${id}`)
   return data
+}
+
+/** Running jobs of these kinds that this page is waiting on. */
+export function waitingJobs(kinds: string | string[]): AiJobStatus[] {
+  const wanted = Array.isArray(kinds) ? kinds : [kinds]
+  return [...waiting.values()].filter((job) => wanted.includes(job.kind))
+}
+
+/**
+ * Asks the server to stop a job. AI work has no time limit, so this is how one
+ * that is taking too long ends. The job then finishes with an error saying it
+ * was stopped, which reaches the waiting page like any other finish.
+ */
+export async function stopJob(id: string): Promise<void> {
+  try {
+    await api.post(`/api/jobs/${id}/stop`)
+  } catch (error: unknown) {
+    // Already gone: nothing left to stop.
+    if (!(axios.isAxiosError(error) && error.response?.status === 404)) throw error
+  }
 }
 
 export interface AwaitJobOptions {
@@ -160,6 +183,7 @@ export function awaitJob<T>(job: AiJobStatus, options: AwaitJobOptions = {}): Pr
     if (!set) listeners.set(job.id, (set = new Set()))
     set.add(finish)
     resyncs.add(read)
+    waiting.set(job.id, job)
     document.addEventListener('visibilitychange', onVisible)
 
     function cleanup() {
@@ -167,6 +191,7 @@ export function awaitJob<T>(job: AiJobStatus, options: AwaitJobOptions = {}): Pr
       set!.delete(finish)
       if (!set!.size) listeners.delete(job.id)
       resyncs.delete(read)
+      if (!listeners.has(job.id)) waiting.delete(job.id)
       document.removeEventListener('visibilitychange', onVisible)
     }
 

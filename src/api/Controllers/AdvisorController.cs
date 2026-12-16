@@ -42,8 +42,8 @@ public class AdvisorController(
     }
 
     /// <summary>
-    /// Starts the advisor's reply in the background and answers at once. The
-    /// question and reply are saved together when the reply is done; the page
+    /// Saves the question with a running reply and answers at once; the reply is
+    /// written in the background and saved in place, done or failed. The page
     /// waits on <c>pendingReply</c> (pushed over the job hub), then reads
     /// <see cref="GetSession"/>.
     /// A reply can take longer than a proxy or a phone keeps a request open, and
@@ -61,30 +61,41 @@ public class AdvisorController(
         CancellationToken ct)
     {
         var userId = UserId;
-        if (await advisor.GetStateAsync(sessionId, userId, ct) is null) return NotFound();
+        if (jobs.FindByScope(userId, SessionScope(sessionId)) is { Running: true })
+            return StillAnswering();
 
-        var message = dto.Message.Trim();
-        if (message.Length == 0)
-            return BadRequest(new { error = "Type a message before sending." });
+        AdvisorReplyStart? begun;
+        try
+        {
+            begun = await advisor.BeginReplyAsync(sessionId, userId, dto, ct);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+        if (begun is null) return NotFound();
 
-        var (_, started) = jobs.StartDiscardingResult(
+        var replyId = begun.ReplyId;
+        var (job, started) = jobs.StartDiscardingResult(
             userId,
             "advisor-reply",
             (services, jobCt) => services
                 .GetRequiredService<ICollectionAdvisorService>()
-                .SendMessageAsync(sessionId, userId, new SendAdvisorMessageDto { Message = message }, jobCt),
+                .CompleteReplyAsync(replyId, userId, jobCt),
             SessionScope(sessionId),
-            message);
-        if (!started)
-        {
-            logger.LogWarning("An advisor message arrived while a reply was still being generated.");
-            return Conflict(new { error = "The advisor is still answering your last message. Wait for it to finish." });
-        }
+            dto.Message.Trim());
+        // Only a second send racing this one gets here; the next send marks
+        // the reply saved above as never finished.
+        if (!started) return StillAnswering();
 
-        var state = await advisor.GetStateAsync(sessionId, userId, ct);
-        if (state is null) return NotFound();
-        state.PendingReply = jobs.FindByScope(userId, SessionScope(sessionId));
-        return Accepted(state);
+        begun.State.PendingReply = job;
+        return Accepted(begun.State);
+    }
+
+    private ConflictObjectResult StillAnswering()
+    {
+        logger.LogWarning("An advisor message arrived while a reply was still being generated.");
+        return Conflict(new { error = "The advisor is still answering your last message. Wait for it to finish, or stop it." });
     }
 
     [HttpPut("messages/{messageId:int}/feedback")]

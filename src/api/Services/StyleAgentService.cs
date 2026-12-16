@@ -19,7 +19,8 @@ public class StyleAgentService(
     IAppSettingsService appSettings,
     HttpClient httpClient,
     IUploadStorage storage,
-    ILogger<StyleAgentService> logger) : IStyleAgentService
+    ILogger<StyleAgentService> logger,
+    IHostApplicationLifetime? lifetime = null) : IStyleAgentService
 {
     /// Turns of the running conversation replayed to the model.
     private const int MaxHistoryMessages = 20;
@@ -43,7 +44,7 @@ public class StyleAgentService(
         if (watch is null) return null;
 
         var session = await GetOrCreateSessionAsync(watchId, userId, ct);
-        return await BuildStateAsync(watchId, userId, session, [], ct);
+        return await BuildStateAsync(watchId, userId, session, ct);
     }
 
     public async Task<StyleChatStateDto?> StartNewSessionAsync(int watchId, int userId, CancellationToken ct = default)
@@ -62,16 +63,25 @@ public class StyleAgentService(
             await context.SaveChangesAsync(ct);
         }
 
-        return await BuildStateAsync(watchId, userId, session, [], ct);
+        return await BuildStateAsync(watchId, userId, session, ct);
     }
 
     public async Task<StyleChatStateDto?> SendMessageAsync(
         int watchId, int userId, SendStyleMessageDto dto, CancellationToken ct = default)
     {
+        var begun = await BeginReplyAsync(watchId, userId, dto, ct);
+        if (begun is null) return null;
+        await CompleteReplyAsync(begun.ReplyId, userId, ct);
+        return await GetStateAsync(watchId, userId, ct);
+    }
+
+    public async Task<StyleReplyStart?> BeginReplyAsync(
+        int watchId, int userId, SendStyleMessageDto dto, CancellationToken ct = default)
+    {
         var watch = await FindWatchAsync(watchId, userId, ct);
         if (watch is null) return null;
 
-        var config = await TryGetOllamaConfigAsync()
+        _ = await TryGetOllamaConfigAsync()
             ?? throw new InvalidOperationException(NotConfiguredHint);
 
         var occasion = Normalize(dto.Occasion);
@@ -84,40 +94,25 @@ public class StyleAgentService(
         if (occasion is not null) session.Occasion = occasion;
         if (weather is not null) session.Weather = weather;
 
-        var history = await context.StyleMessages
-            .Where(m => m.SessionId == session.Id)
-            .OrderByDescending(m => m.Id)
-            .Take(MaxHistoryMessages)
-            .ToListAsync(ct);
-        history.Reverse();
-
-        var watchMemory = await LoadWatchMemoryAsync(watchId, userId, MaxWatchMemoriesInPrompt, ct);
-        var collectionMemory = await LoadCollectionMemoryAsync(watchId, userId, ct);
-        var photo = await TryLoadCoverPhotoAsync(watchId, ct);
-        var systemPrompt = await BuildSystemPromptAsync(watch, session, watchMemory, collectionMemory);
-
-        // Nothing is written until the model has answered, so a failed call
-        // leaves the transcript unchanged and the user can simply send again.
-        var reply = await AskOllamaAsync(config.Url, config.Model, systemPrompt, history, turn, photo, ct);
+        // A reply still marked running here belongs to no job: its job could not
+        // record the outcome. The caller has made sure none is running now.
+        await context.StyleMessages
+            .Where(m => m.SessionId == session.Id && m.Status == ReplyStatus.Running)
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(m => m.Status, ReplyStatus.Error)
+                .SetProperty(m => m.Content, ReplyErrors.Abandoned), ct);
 
         var now = DateTime.UtcNow;
-        StyleRecommendation? recommendation = null;
-        if (reply.Recommendation is { } parsed)
+        var reply = new StyleMessage
         {
-            recommendation = new StyleRecommendation
-            {
-                WatchId = watchId,
-                UserId = userId,
-                SessionId = session.Id,
-                Occasion = parsed.Occasion ?? session.Occasion,
-                Weather = parsed.Weather ?? session.Weather,
-                Summary = parsed.Summary,
-                Outfit = parsed.Outfit,
-                CreatedAt = now
-            };
-            context.StyleRecommendations.Add(recommendation);
-        }
-
+            SessionId = session.Id,
+            Role = StyleMessageRole.Assistant,
+            Content = "",
+            Status = ReplyStatus.Running,
+            CreatedAt = now.AddTicks(1)
+        };
+        await using var transaction = await context.Database.BeginTransactionAsync(ct);
+        // Two saves keep the question's id below the reply's.
         context.StyleMessages.Add(new StyleMessage
         {
             SessionId = session.Id,
@@ -125,21 +120,92 @@ public class StyleAgentService(
             Content = turn,
             CreatedAt = now
         });
-
-        var assistantMessage = new StyleMessage
-        {
-            SessionId = session.Id,
-            Role = StyleMessageRole.Assistant,
-            Content = reply.Text,
-            Recommendation = recommendation,
-            CreatedAt = now.AddTicks(1)
-        };
-        context.StyleMessages.Add(assistantMessage);
-
         session.UpdatedAt = now;
         await context.SaveChangesAsync(ct);
+        context.StyleMessages.Add(reply);
+        await context.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
 
-        return await BuildStateAsync(watchId, userId, session, reply.FollowUps, ct);
+        return new StyleReplyStart(reply.Id, await BuildStateAsync(watchId, userId, session, ct));
+    }
+
+    public async Task CompleteReplyAsync(int replyId, int userId, CancellationToken ct = default)
+    {
+        var reply = await context.StyleMessages
+            .Include(m => m.Session)
+            .FirstOrDefaultAsync(
+                m => m.Id == replyId
+                    && m.Session.UserId == userId
+                    && m.Role == StyleMessageRole.Assistant,
+                // Not ct: a reply stopped before this runs must still be found,
+                // so that it is saved as stopped rather than left running.
+                CancellationToken.None)
+            ?? throw new InvalidOperationException("That conversation is no longer there.");
+        var session = reply.Session;
+        var watchId = session.WatchId;
+
+        try
+        {
+            var watch = await FindWatchAsync(watchId, userId, ct)
+                ?? throw new InvalidOperationException("That watch is no longer in your collection.");
+            var config = await TryGetOllamaConfigAsync()
+                ?? throw new InvalidOperationException(NotConfiguredHint);
+
+            var earlier = await context.StyleMessages
+                .AsNoTracking()
+                .Where(m => m.SessionId == session.Id && m.Id < reply.Id)
+                .OrderByDescending(m => m.Id)
+                .Take(MaxHistoryMessages + 1 + ReplyHistory.Slack)
+                .ToListAsync(ct);
+            earlier.Reverse();
+            var question = earlier.LastOrDefault();
+            if (question is not { Role: StyleMessageRole.User })
+                throw new InvalidOperationException("The question for this reply is missing.");
+            var history = ReplyHistory.Answered(
+                    earlier[..^1],
+                    m => m.Role == StyleMessageRole.Assistant,
+                    m => m.Status)
+                .TakeLast(MaxHistoryMessages)
+                .ToList();
+
+            var watchMemory = await LoadWatchMemoryAsync(watchId, userId, MaxWatchMemoriesInPrompt, ct);
+            var collectionMemory = await LoadCollectionMemoryAsync(watchId, userId, ct);
+            var photo = await TryLoadCoverPhotoAsync(watchId, ct);
+            var systemPrompt = await BuildSystemPromptAsync(watch, session, watchMemory, collectionMemory);
+
+            var answer = await AskOllamaAsync(
+                config.Url, config.Model, systemPrompt, history, question.Content, photo, ct);
+
+            var now = DateTime.UtcNow;
+            if (answer.Recommendation is { } parsed)
+            {
+                reply.Recommendation = new StyleRecommendation
+                {
+                    WatchId = watchId,
+                    UserId = userId,
+                    SessionId = session.Id,
+                    Occasion = parsed.Occasion ?? session.Occasion,
+                    Weather = parsed.Weather ?? session.Weather,
+                    Summary = parsed.Summary,
+                    Outfit = parsed.Outfit,
+                    CreatedAt = now
+                };
+                context.StyleRecommendations.Add(reply.Recommendation);
+            }
+
+            reply.Content = answer.Text;
+            reply.FollowUpsJson = JsonSerializer.Serialize(answer.FollowUps);
+            reply.Status = ReplyStatus.Done;
+            session.UpdatedAt = now;
+            await context.SaveChangesAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            reply.Status = ReplyStatus.Error;
+            reply.Content = ReplyErrors.Describe(ex, ct, lifetime);
+            await context.SaveChangesAsync(CancellationToken.None);
+            throw;
+        }
     }
 
     public async Task<StyleRecommendationDto?> RecordFeedbackAsync(
@@ -190,7 +256,7 @@ public class StyleAgentService(
     }
 
     private async Task<StyleChatStateDto> BuildStateAsync(
-        int watchId, int userId, StyleSession session, List<string> followUps, CancellationToken ct)
+        int watchId, int userId, StyleSession session, CancellationToken ct)
     {
         var messages = await context.StyleMessages
             .Where(m => m.SessionId == session.Id)
@@ -215,7 +281,11 @@ public class StyleAgentService(
                 Messages = messages.Select(ToMessageDto).ToList()
             },
             Memory = memory.Select(ToRecommendationDto).ToList(),
-            FollowUps = followUps
+            // The suggestions belong to the newest reply, and only while it is the
+            // newest turn and it finished.
+            FollowUps = messages.LastOrDefault() is { Role: StyleMessageRole.Assistant, Status: ReplyStatus.Done } last
+                ? DeserializeFollowUps(last.FollowUpsJson)
+                : []
         };
     }
 
@@ -239,11 +309,24 @@ public class StyleAgentService(
             .Take(MaxCollectionMemoriesInPrompt)
             .ToListAsync(ct);
 
+    private static List<string> DeserializeFollowUps(string json)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<List<string>>(json) ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
     private static StyleMessageDto ToMessageDto(StyleMessage message) => new()
     {
         Id = message.Id,
         Role = message.Role,
         Content = message.Content,
+        Status = message.Status,
         Recommendation = message.Recommendation is null ? null : ToRecommendationDto(message.Recommendation),
         CreatedAt = message.CreatedAt
     };

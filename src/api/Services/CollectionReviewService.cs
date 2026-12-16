@@ -51,8 +51,8 @@ public class CollectionReviewService(
 
         var (ollamaUrl, model) = await GetOllamaSettingsAsync(ct);
 
-        // How long this may take is the job's AI time limit (AiTimeLimit), applied
-        // by the caller's token. Only the HTTP client's backstop lands here.
+        // No time limit: the caller's token carries the owner's Stop and a shutdown.
+        // A cancellation not from that token is a client timeout, should one be set.
         string content;
         try
         {

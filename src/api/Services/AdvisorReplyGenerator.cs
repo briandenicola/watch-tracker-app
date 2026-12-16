@@ -61,8 +61,7 @@ public class AdvisorReplyGenerator(
         var requestTimer = Stopwatch.StartNew();
         var toolCalls = 0;
         var answerCorrections = 0;
-        // How long this may take is the job's AI time limit (AiTimeLimit), applied
-        // by the caller's token; only the HTTP client's backstop times out here.
+        // No time limit: the caller's token carries the owner's Stop and a shutdown.
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {

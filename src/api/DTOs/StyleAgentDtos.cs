@@ -22,6 +22,9 @@ public class StyleMessageDto
     public int Id { get; set; }
     public StyleMessageRole Role { get; set; }
     public required string Content { get; set; }
+
+    /// <summary>For an assistant turn: running, done, or failed (Content says why).</summary>
+    public ReplyStatus Status { get; set; }
     public StyleRecommendationDto? Recommendation { get; set; }
     public DateTime CreatedAt { get; set; }
 }

@@ -287,13 +287,13 @@ builder.Services.AddSingleton<BackgroundAiJobs>();
 builder.Services.AddSingleton<IAiJobNotifier, SignalRAiJobNotifier>();
 builder.Services.TryAddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<HubTicketStore>();
-// Clients that call Ollama time out only at AiTimeLimit.Backstop: the admin's AI
-// time limit, applied per job, is what stops slow work. HttpClient's default
-// 100 seconds used to cut a slow local model off long before it finished.
+// Clients that call Ollama do not time out: the work runs as a job its owner can
+// stop (see OllamaTimeouts). HttpClient's default 100 seconds used to cut a slow
+// local model off long before it finished.
 builder.Services.AddHttpClient<ICollectionReviewService, CollectionReviewService>()
-    .ConfigureHttpClient(c => c.Timeout = AiTimeLimit.Backstop);
+    .ConfigureHttpClient(c => c.Timeout = OllamaTimeouts.Interactive);
 builder.Services.AddHttpClient<ICollectionReviewCandidateService, CollectionReviewCandidateService>()
-    .ConfigureHttpClient(c => c.Timeout = AiTimeLimit.Backstop);
+    .ConfigureHttpClient(c => c.Timeout = OllamaTimeouts.Interactive);
 builder.Services.AddScoped<IAdvisorToolService, AdvisorToolService>();
 builder.Services.AddSingleton<IUploadStorage, UploadStorage>();
 builder.Services.AddScoped<UploadLayoutMigrator>();
@@ -338,9 +338,9 @@ builder.Services.AddMcpServer()
         return result;
     }));
 builder.Services.AddHttpClient<IWatchAnalysisService, WatchAnalysisService>()
-    .ConfigureHttpClient(c => c.Timeout = AiTimeLimit.Backstop);
+    .ConfigureHttpClient(c => c.Timeout = OllamaTimeouts.Interactive);
 builder.Services.AddHttpClient<IWishlistExtractionService, WishlistExtractionService>()
-    .ConfigureHttpClient(c => c.Timeout = AiTimeLimit.Backstop);
+    .ConfigureHttpClient(c => c.Timeout = OllamaTimeouts.Interactive);
 // Fetches whatever page a watch links to, so the analysis can read a spec sheet
 // instead of guessing. Its handler refuses to connect to anything but a public
 // address — see ProductPageReader for why that lives on the handler.
@@ -351,11 +351,11 @@ builder.Services.AddHttpClient("RemoteImage")
     .ConfigureHttpClient(c => c.Timeout = TimeSpan.FromSeconds(15))
     .ConfigurePrimaryHttpMessageHandler(() => ProductPageReader.CreateHandler());
 builder.Services.AddHttpClient<IStyleAgentService, StyleAgentService>()
-    .ConfigureHttpClient(c => c.Timeout = AiTimeLimit.Backstop);
+    .ConfigureHttpClient(c => c.Timeout = OllamaTimeouts.Interactive);
 builder.Services.AddHttpClient<IWatchRecommendationService, WatchRecommendationService>()
-    .ConfigureHttpClient(c => c.Timeout = AiTimeLimit.Backstop);
+    .ConfigureHttpClient(c => c.Timeout = OllamaTimeouts.Interactive);
 builder.Services.AddHttpClient<IAdvisorReplyGenerator, AdvisorReplyGenerator>()
-    .ConfigureHttpClient(c => c.Timeout = AiTimeLimit.Backstop);
+    .ConfigureHttpClient(c => c.Timeout = OllamaTimeouts.Interactive);
 builder.Services.AddHttpClient("WatchPatrol")
     .ConfigureHttpClient(c => c.Timeout = TimeSpan.FromSeconds(20))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
@@ -369,7 +369,7 @@ builder.Services.AddHttpClient<IWebSearchClient, SearXngSearchClient>()
 builder.Services.AddHttpClient<ISearXngTestClient, SearXngSearchClient>()
     .ConfigureHttpClient(c => c.Timeout = TimeSpan.FromSeconds(20));
 builder.Services.AddHttpClient<IResaleValueEstimator, WebSearchOllamaResaleValueEstimator>()
-    .ConfigureHttpClient(c => c.Timeout = AiTimeLimit.Backstop);
+    .ConfigureHttpClient(c => c.Timeout = OllamaTimeouts.Unattended);
 builder.Services.AddHttpClient("EbayToken")
     .ConfigureHttpClient(c => c.Timeout = TimeSpan.FromSeconds(20));
 builder.Services.AddSingleton<IEbayTokenProvider, EbayTokenProvider>();
@@ -543,6 +543,12 @@ using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     await db.Database.MigrateAsync();
+
+    // Replies are written by in-memory jobs, so one saved as running when the
+    // server stopped will never finish; say so in the conversation.
+    var interrupted = await ReplyErrors.SweepInterruptedAsync(db);
+    if (interrupted > 0)
+        app.Logger.LogWarning("Marked {Count} unfinished chat replies as interrupted by the restart.", interrupted);
 
     // Relocate uploads written before images were stored per user
     await scope.ServiceProvider.GetRequiredService<UploadLayoutMigrator>().MigrateAsync();

@@ -20,6 +20,18 @@
         @delete="handleDelete" @purchase="handlePurchase" @show-help="showHelp = true"
       />
 
+      <div
+        v-if="analyzing || refreshingResale"
+        role="status"
+        class="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-border bg-bg-card px-4 py-3 text-sm text-text-muted"
+      >
+        <span class="h-4 w-4 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+        <span class="flex-1">
+          {{ analyzing ? 'Analyzing the photo…' : 'Estimating the resale value…' }}
+        </span>
+        <StopJobButton :kinds="['watch-analysis', 'resale-refresh']" />
+      </div>
+
       <WatchImageGallery :watch="watch" :removing-background="removingBg" @delete-image="handleDeleteImage" @remove-background="handleRemoveBackground" />
 
       <WatchLabelsPanel :watch="watch" @updated="watch.labelIds = $event" />
@@ -100,6 +112,7 @@ import WatchImageGallery from '@/components/common/WatchImageGallery.vue'
 import WatchLabelsPanel from '@/components/common/WatchLabelsPanel.vue'
 import WatchHelpModal from '@/components/common/WatchHelpModal.vue'
 import WatchResaleHistory from '@/components/common/WatchResaleHistory.vue'
+import StopJobButton from '@/components/common/StopJobButton.vue'
 import PriceWatchPanel from '@/components/common/PriceWatchPanel.vue'
 import { useWatchDetailEditor } from '@/composables/useWatchDetailEditor'
 import { renderMarkdown } from '@/utils/markdown'

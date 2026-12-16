@@ -88,6 +88,7 @@
           <div class="w-10 h-10 border-2 border-accent border-t-transparent rounded-full animate-spin mb-4" />
           <p class="font-display text-lg text-text">Considering every detail</p>
           <p class="text-sm text-text-muted mt-1">Matching your outfit to your collection.</p>
+          <StopJobButton kinds="outfit-recommendation" class="mt-5" />
         </div>
 
         <div v-else-if="recommendation" class="space-y-6">
@@ -155,6 +156,7 @@ import type { WatchRecommendation, WatchRecommendationRequest } from '@/types'
 import { imageUrl } from '@/services/watches'
 import { recommendWatch } from '@/services/recommendations'
 import AppIcon from '@/components/icons/AppIcon.vue'
+import StopJobButton from '@/components/common/StopJobButton.vue'
 
 const occasions = ['Everyday', 'Work', 'Date night', 'Formal event', 'Travel', 'Outdoor', 'Other']
 const customOccasion = ref('')

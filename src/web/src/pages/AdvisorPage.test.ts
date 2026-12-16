@@ -6,7 +6,7 @@ import type { AdvisorChatState } from '@/types'
 const advisorApi = vi.hoisted(() => ({
   getAdvisorChat: vi.fn(),
   startAdvisorSession: vi.fn(),
-  sendAdvisorMessage: vi.fn(),
+  postAdvisorMessage: vi.fn(),
   waitForAdvisorReply: vi.fn(),
   saveAdvisorFeedback: vi.fn(),
   removeAdvisorFeedback: vi.fn(),
@@ -16,6 +16,10 @@ const advisorApi = vi.hoisted(() => ({
 vi.mock('@/services/advisor', () => advisorApi)
 vi.mock('@/services/watchPatrol', () => ({
   getWatchPatrolStatus: vi.fn().mockResolvedValue({ connected: false }),
+}))
+vi.mock('@/services/jobs', () => ({
+  waitingJobs: () => [],
+  stopJob: vi.fn(),
 }))
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({ isAdmin: true }),
@@ -32,6 +36,7 @@ const chatState: AdvisorChatState = {
         id: 9,
         role: 'Assistant',
         content: 'A grounded recommendation.',
+        status: 'Done',
         citations: [],
         followUps: [],
         toolActivity: [],
@@ -123,32 +128,60 @@ describe('Advisor replies generated in the background', () => {
     vi.clearAllMocks()
   })
 
-  it('shows the question and waits for a reply that was running before a reload', async () => {
+  function withTurn(content: string, status: 'Running' | 'Error', answer = ''): AdvisorChatState {
+    const state = structuredClone(chatState)
+    state.session.messages.push(
+      { ...state.session.messages[0]!, id: 10, role: 'User', content, recommendationCards: [] },
+      { ...state.session.messages[0]!, id: 11, role: 'Assistant', content: answer, status, recommendationCards: [] },
+    )
+    return state
+  }
+
+  it('shows a reply that was running before a reload, then its answer', async () => {
     let finish!: (state: AdvisorChatState) => void
     advisorApi.getAdvisorChat.mockResolvedValue({
-      ...structuredClone(chatState),
-      pendingReply: { running: true, message: 'Any coin-dial watches?', startedAt: '2026-08-21T12:02:00Z' },
+      ...withTurn('Any coin-dial watches?', 'Running'),
+      pendingReply: { id: 'j1', kind: 'advisor-reply', running: true, startedAt: '2026-08-21T12:02:00Z' },
     })
     advisorApi.waitForAdvisorReply.mockReturnValue(new Promise((resolve) => { finish = resolve }))
     const wrapper = mount(AdvisorPage)
     await flushPromises()
 
-    expect(wrapper.get('[data-test="pending-message"]').text()).toBe('Any coin-dial watches?')
-    expect(wrapper.text()).toContain('Checking your collection and approved sources')
+    expect(wrapper.text()).toContain('Any coin-dial watches?')
+    expect(wrapper.find('[data-test="reply-running"]').exists()).toBe(true)
 
-    finish(structuredClone(chatState))
+    const done = withTurn('Any coin-dial watches?', 'Running')
+    done.session.messages[2]!.status = 'Done'
+    done.session.messages[2]!.content = 'Two of them.'
+    finish(done)
     await flushPromises()
 
-    expect(wrapper.find('[data-test="pending-message"]').exists()).toBe(false)
-    expect(advisorApi.sendAdvisorMessage).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="reply-running"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Two of them.')
+    expect(advisorApi.postAdvisorMessage).not.toHaveBeenCalled()
   })
 
-  it('shows why a background reply failed and offers to try again', async () => {
-    const { GenerationError } = await import('@/utils/backgroundJob')
-    advisorApi.getAdvisorChat.mockResolvedValue(structuredClone(chatState))
-    advisorApi.sendAdvisorMessage.mockRejectedValue(
-      new GenerationError('The collection advisor returned an empty response.'),
+  it('shows a failed reply in the conversation and asks the question again', async () => {
+    advisorApi.getAdvisorChat.mockResolvedValue(
+      withTurn('Any coin-dial watches?', 'Error', 'The collection advisor returned an empty response.'),
     )
+    const accepted = { ...withTurn('Any coin-dial watches?', 'Running'), pendingReply: null }
+    advisorApi.postAdvisorMessage.mockResolvedValue(accepted)
+    advisorApi.waitForAdvisorReply.mockResolvedValue(accepted)
+    const wrapper = mount(AdvisorPage)
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="reply-error"]').text())
+      .toContain('The collection advisor returned an empty response.')
+    await findButton(wrapper, 'Try again').trigger('click')
+    await flushPromises()
+
+    expect(advisorApi.postAdvisorMessage).toHaveBeenCalledWith(3, 'Any coin-dial watches?')
+  })
+
+  it('gives the question back when sending it fails', async () => {
+    advisorApi.getAdvisorChat.mockResolvedValue(structuredClone(chatState))
+    advisorApi.postAdvisorMessage.mockRejectedValue(new Error('offline'))
     const wrapper = mount(AdvisorPage)
     await flushPromises()
 
@@ -156,8 +189,7 @@ describe('Advisor replies generated in the background', () => {
     await findButton(wrapper, 'Send').trigger('click')
     await flushPromises()
 
-    expect(advisorApi.sendAdvisorMessage).toHaveBeenCalledWith(3, 'Any coin-dial watches?')
-    expect(wrapper.text()).toContain('The collection advisor returned an empty response.')
+    expect(advisorApi.postAdvisorMessage).toHaveBeenCalledWith(3, 'Any coin-dial watches?')
     expect(findButton(wrapper, 'Try again').exists()).toBe(true)
     expect((wrapper.get('#advisor-message').element as HTMLTextAreaElement).value)
       .toBe('Any coin-dial watches?')

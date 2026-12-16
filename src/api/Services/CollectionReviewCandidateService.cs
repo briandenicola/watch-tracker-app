@@ -70,9 +70,8 @@ public class CollectionReviewCandidateService(
             request.Currency,
             marketplaceClients.Count());
 
-        // How long this may take is the job's AI time limit (AiTimeLimit), applied
-        // by the caller's token. Only the HTTP client's backstop lands in the
-        // first catch below.
+        // No time limit: the caller's token carries the owner's Stop and a shutdown.
+        // A cancellation not from that token is a client timeout, should one be set.
         SearchOutcome outcome;
         try
         {
@@ -88,7 +87,7 @@ public class CollectionReviewCandidateService(
         }
         catch (OperationCanceledException)
         {
-            // The caller cancelled: the job's time limit or a shutdown. Nothing
+            // The caller cancelled: the owner pressed Stop, or a shutdown. Nothing
             // else records how far it got.
             logger.LogWarning(
                 "A candidate search was cancelled after {DurationMs} ms.",

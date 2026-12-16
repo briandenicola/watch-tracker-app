@@ -29,38 +29,57 @@ public class StyleController(
     }
 
     /// <summary>
-    /// Starts the agent's reply in the background and answers at once; the turn
-    /// is saved with the reply. The page waits on <c>pendingReply</c> (pushed over
-    /// the job hub) and then reads <see cref="GetState"/>, so a reply slower than
-    /// the proxy's timeout is no longer lost.
+    /// Saves the turn with a running reply and answers at once; the reply is
+    /// written in the background and saved in place, done or failed. The page
+    /// waits on <c>pendingReply</c> (pushed over the job hub) and then reads
+    /// <see cref="GetState"/>, so a reply slower than the proxy's timeout is no
+    /// longer lost.
     /// </summary>
     [HttpPost("messages")]
     [EnableRateLimiting("style-agent")]
     [ProducesResponseType(typeof(StyleChatStateDto), StatusCodes.Status202Accepted)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<ActionResult<StyleChatStateDto>> SendMessage(
         int watchId, SendStyleMessageDto dto, CancellationToken ct)
     {
         var userId = UserId;
-        if (await styleAgent.GetStateAsync(watchId, userId, ct) is null) return NotFound();
+        if (jobs.FindByScope(userId, Scope(watchId)) is { Running: true })
+            return StillAnswering();
 
-        var (_, started) = jobs.StartDiscardingResult(
+        StyleReplyStart? begun;
+        try
+        {
+            begun = await styleAgent.BeginReplyAsync(watchId, userId, dto, ct);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+        if (begun is null) return NotFound();
+
+        var replyId = begun.ReplyId;
+        var (job, started) = jobs.StartDiscardingResult(
             userId,
             "style-reply",
             (services, jobCt) => services
                 .GetRequiredService<IStyleAgentService>()
-                .SendMessageAsync(watchId, userId, dto, jobCt),
+                .CompleteReplyAsync(replyId, userId, jobCt),
             Scope(watchId),
             string.IsNullOrWhiteSpace(dto.Message) ? null : dto.Message.Trim());
-        if (!started)
-        {
-            logger.LogWarning("A style agent message arrived while a reply was still being generated.");
-            return Conflict(new { error = "The style agent is still answering. Wait for it to finish." });
-        }
+        // Only a second send racing this one gets here; the next send marks
+        // the reply saved above as never finished.
+        if (!started) return StillAnswering();
 
-        var state = await styleAgent.GetStateAsync(watchId, userId, ct);
-        return state is null ? NotFound() : Accepted(WithPendingReply(watchId, state));
+        begun.State.PendingReply = job;
+        return Accepted(begun.State);
+    }
+
+    private ConflictObjectResult StillAnswering()
+    {
+        logger.LogWarning("A style agent message arrived while a reply was still being generated.");
+        return Conflict(new { error = "The style agent is still answering. Wait for it to finish, or stop it." });
     }
 
     [HttpPost("sessions")]
