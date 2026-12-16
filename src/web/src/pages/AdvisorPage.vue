@@ -67,7 +67,30 @@
               :class="message.role === 'User' ? 'user-message' : 'assistant-message'"
             >
               <div
-                v-if="message.role === 'Assistant'"
+                v-if="message.role === 'Assistant' && message.status === 'Running'"
+                class="flex flex-wrap items-center gap-3 text-sm text-text-muted"
+                data-test="reply-running"
+              >
+                <span class="inline-flex flex-1 items-center gap-2">
+                  <span class="h-2 w-2 animate-pulse rounded-full bg-accent" />
+                  Checking your collection and approved sources…
+                </span>
+                <StopJobButton kinds="advisor-reply" />
+              </div>
+              <div v-else-if="message.role === 'Assistant' && message.status === 'Error'" role="alert" data-test="reply-error">
+                <p class="text-sm text-danger">{{ message.content }}</p>
+                <button
+                  v-if="isLast(message.id) && questionFor(message.id)"
+                  type="button"
+                  class="mt-2 min-h-11 text-xs font-medium text-accent hover:underline disabled:opacity-50"
+                  :disabled="!canChat"
+                  @click="send(questionFor(message.id))"
+                >
+                  Try again
+                </button>
+              </div>
+              <div
+                v-else-if="message.role === 'Assistant'"
                 class="prose-markdown text-sm leading-6"
                 v-html="renderMarkdown(message.content)"
               />
@@ -257,13 +280,13 @@
             </div>
           </article>
 
-          <div v-if="sending && pendingMessage" class="flex justify-end">
+          <div v-if="pendingMessage" class="flex justify-end">
             <div class="user-message max-w-[92%] sm:max-w-[82%]" data-test="pending-message">
               <p class="whitespace-pre-wrap text-sm leading-6">{{ pendingMessage }}</p>
             </div>
           </div>
 
-          <div v-if="sending" class="flex justify-start">
+          <div v-if="pendingMessage" class="flex justify-start">
             <div class="assistant-message text-sm text-text-muted">
               <span class="inline-flex items-center gap-2">
                 <span class="h-2 w-2 animate-pulse rounded-full bg-accent" />
@@ -332,12 +355,13 @@ import axios from 'axios'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import AppIcon from '@/components/icons/AppIcon.vue'
 import WatchPatrolConnectionPanel from '@/components/common/WatchPatrolConnectionPanel.vue'
+import StopJobButton from '@/components/common/StopJobButton.vue'
 import {
   addAdvisorRecommendationToWishlist,
   getAdvisorChat,
+  postAdvisorMessage,
   removeAdvisorFeedback,
   saveAdvisorFeedback,
-  sendAdvisorMessage,
   startAdvisorSession,
   waitForAdvisorReply,
 } from '@/services/advisor'
@@ -366,8 +390,8 @@ const sending = ref(false)
 const draft = ref('')
 const errorMessage = ref('')
 const retryMessage = ref('')
-// The question being answered. It is saved with the reply, so until then the
-// transcript would not show it.
+// The question being sent, shown until the server answers with it saved and a
+// running reply after it.
 const pendingMessage = ref('')
 const loadFailed = ref(false)
 const transcriptEl = ref<HTMLElement | null>(null)
@@ -390,6 +414,17 @@ const configurationMessage = computed(() => auth.isAdmin
   : 'The Collection Advisor is not configured. Contact an administrator to enable it.')
 const canChat = computed(() => !loading.value && configured.value && !sending.value)
 const canSend = computed(() => canChat.value && draft.value.trim().length > 0)
+
+function isLast(messageId: number): boolean {
+  return messages.value[messages.value.length - 1]?.id === messageId
+}
+
+/** The question a reply was for, to ask again when the reply failed. */
+function questionFor(messageId: number): string {
+  const index = messages.value.findIndex((message) => message.id === messageId)
+  const question = messages.value[index - 1]
+  return question?.role === 'User' ? question.content : ''
+}
 
 function apply(next: AdvisorChatState) {
   state.value = next
@@ -418,9 +453,7 @@ async function load() {
   // A reply generates on the server whether or not this page is open, so a
   // reload while it runs waits for it rather than losing track of it.
   const current = state.value
-  if (current?.pendingReply?.running) {
-    void awaitReply(current.pendingReply.message ?? '', () => waitForAdvisorReply(current))
-  }
+  if (current?.pendingReply?.running) void awaitReply(current)
 }
 
 async function startOver() {
@@ -446,27 +479,40 @@ async function send(prefill?: string) {
 
   if (!prefill) draft.value = ''
   const sessionId = state.value.session.id
-  const failed = await awaitReply(message, () => sendAdvisorMessage(sessionId, message))
-  if (failed && !prefill) draft.value = message
-}
-
-/** Shows `message` as pending until `work` settles. Returns true if it failed. */
-async function awaitReply(message: string, work: () => Promise<AdvisorChatState>): Promise<boolean> {
   sending.value = true
   pendingMessage.value = message
   errorMessage.value = ''
   retryMessage.value = ''
   scrollToBottom()
+  let accepted: AdvisorChatState
   try {
-    apply(await work())
-    return false
+    accepted = await postAdvisorMessage(sessionId, message)
   } catch (error: unknown) {
+    // Nothing was saved: offer the question back.
     errorMessage.value = requestError(error, 'The advisor could not complete that request.')
     retryMessage.value = message
-    return true
+    if (!prefill) draft.value = message
+    sending.value = false
+    return
+  } finally {
+    pendingMessage.value = ''
+  }
+  apply(accepted)
+  await awaitReply(accepted)
+}
+
+/**
+ * Waits for the running reply in `current` to finish, then shows the
+ * conversation with it, done or failed: the outcome is saved in the transcript.
+ */
+async function awaitReply(current: AdvisorChatState): Promise<void> {
+  sending.value = true
+  try {
+    apply(await waitForAdvisorReply(current))
+  } catch (error: unknown) {
+    errorMessage.value = requestError(error, 'Lost track of the reply. Reload the page to see it.')
   } finally {
     sending.value = false
-    pendingMessage.value = ''
     nextTick(() => composerEl.value?.focus())
   }
 }

@@ -15,7 +15,7 @@ namespace WatchTracker.Api.Migrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.13");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.15");
 
             modelBuilder.Entity("SavedViewLabels", b =>
                 {
@@ -77,6 +77,9 @@ namespace WatchTracker.Api.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<int>("SessionId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Status")
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("ToolActivityJson")
@@ -722,6 +725,10 @@ namespace WatchTracker.Api.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("FollowUpsJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
                     b.Property<int?>("RecommendationId")
                         .HasColumnType("INTEGER");
 
@@ -730,6 +737,9 @@ namespace WatchTracker.Api.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<int>("SessionId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Status")
                         .HasColumnType("INTEGER");
 
                     b.HasKey("Id");

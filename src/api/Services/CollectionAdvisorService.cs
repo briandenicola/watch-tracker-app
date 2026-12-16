@@ -10,7 +10,8 @@ public class CollectionAdvisorService(
     AppDbContext context,
     ICollectionProfileService collectionProfile,
     IAdvisorReplyGenerator replyGenerator,
-    IRecommendationWishlistService recommendationWishlist) : ICollectionAdvisorService
+    IRecommendationWishlistService recommendationWishlist,
+    IHostApplicationLifetime? lifetime = null) : ICollectionAdvisorService
 {
     // The system prompt and current user turn occupy the other two request slots.
     private const int MaxModelHistoryMessages = 18;
@@ -65,6 +66,18 @@ public class CollectionAdvisorService(
         SendAdvisorMessageDto dto,
         CancellationToken ct = default)
     {
+        var begun = await BeginReplyAsync(sessionId, userId, dto, ct);
+        if (begun is null) return null;
+        await CompleteReplyAsync(begun.ReplyId, userId, ct);
+        return await GetStateAsync(sessionId, userId, ct);
+    }
+
+    public async Task<AdvisorReplyStart?> BeginReplyAsync(
+        int sessionId,
+        int userId,
+        SendAdvisorMessageDto dto,
+        CancellationToken ct = default)
+    {
         var session = await FindOwnedSessionAsync(sessionId, userId, ct);
         if (session is null) return null;
 
@@ -72,45 +85,95 @@ public class CollectionAdvisorService(
         if (userMessage.Length == 0)
             throw new InvalidOperationException("Type a message before sending.");
 
-        var history = await context.AdvisorMessages
-            .AsNoTracking()
-            .Where(m => m.SessionId == session.Id)
-            .OrderByDescending(m => m.Id)
-            .Take(MaxModelHistoryMessages)
-            .ToListAsync(ct);
-        history.Reverse();
-
-        var profile = await collectionProfile.GetProfileAsync(userId, ct);
-        var reply = await replyGenerator.GenerateAsync(userId, profile, history, userMessage, ct);
-        if (string.IsNullOrWhiteSpace(reply.Content))
-            throw new InvalidOperationException("The collection advisor returned an empty response.");
+        // A reply still marked running here belongs to no job: its job could not
+        // record the outcome. The caller has made sure none is running now.
+        await context.AdvisorMessages
+            .Where(m => m.SessionId == session.Id && m.Status == ReplyStatus.Running)
+            .ExecuteUpdateAsync(set => set
+                .SetProperty(m => m.Status, ReplyStatus.Error)
+                .SetProperty(m => m.Content, ReplyErrors.Abandoned), ct);
 
         var now = DateTime.UtcNow;
+        var question = new AdvisorMessage
+        {
+            SessionId = session.Id,
+            Role = AdvisorMessageRole.User,
+            Content = userMessage,
+            CreatedAt = now
+        };
+        var reply = new AdvisorMessage
+        {
+            SessionId = session.Id,
+            Role = AdvisorMessageRole.Assistant,
+            Content = "",
+            Status = ReplyStatus.Running,
+            CreatedAt = now.AddTicks(1)
+        };
         await using var transaction = await context.Database.BeginTransactionAsync(ct);
-        context.AdvisorMessages.AddRange(
-            new AdvisorMessage
-            {
-                SessionId = session.Id,
-                Role = AdvisorMessageRole.User,
-                Content = userMessage,
-                CreatedAt = now
-            },
-            new AdvisorMessage
-            {
-                SessionId = session.Id,
-                Role = AdvisorMessageRole.Assistant,
-                Content = reply.Content.Trim(),
-                CitationsJson = JsonSerializer.Serialize(reply.Citations, JsonOptions),
-                RecommendationCardsJson = JsonSerializer.Serialize(reply.RecommendationCards, JsonOptions),
-                FollowUpsJson = JsonSerializer.Serialize(reply.FollowUps, JsonOptions),
-                ToolActivityJson = JsonSerializer.Serialize(reply.ToolActivity, JsonOptions),
-                CreatedAt = now.AddTicks(1)
-            });
+        // Two saves keep the question's id below the reply's.
+        context.AdvisorMessages.Add(question);
+        await context.SaveChangesAsync(ct);
+        context.AdvisorMessages.Add(reply);
         session.UpdatedAt = now;
         await context.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
 
-        return await BuildStateAsync(session, ct);
+        return new AdvisorReplyStart(reply.Id, await BuildStateAsync(session, ct));
+    }
+
+    public async Task CompleteReplyAsync(int replyId, int userId, CancellationToken ct = default)
+    {
+        var reply = await context.AdvisorMessages
+            .Include(m => m.Session)
+            .FirstOrDefaultAsync(
+                m => m.Id == replyId
+                    && m.Session.UserId == userId
+                    && m.Role == AdvisorMessageRole.Assistant,
+                // Not ct: a reply stopped before this runs must still be found,
+                // so that it is saved as stopped rather than left running.
+                CancellationToken.None)
+            ?? throw new InvalidOperationException("That conversation is no longer there.");
+
+        try
+        {
+            var earlier = await context.AdvisorMessages
+                .AsNoTracking()
+                .Where(m => m.SessionId == reply.SessionId && m.Id < reply.Id)
+                .OrderByDescending(m => m.Id)
+                .Take(MaxModelHistoryMessages + 1 + ReplyHistory.Slack)
+                .ToListAsync(ct);
+            earlier.Reverse();
+            var question = earlier.LastOrDefault();
+            if (question is not { Role: AdvisorMessageRole.User })
+                throw new InvalidOperationException("The question for this reply is missing.");
+            var history = ReplyHistory.Answered(
+                    earlier[..^1],
+                    m => m.Role == AdvisorMessageRole.Assistant,
+                    m => m.Status)
+                .TakeLast(MaxModelHistoryMessages)
+                .ToList();
+
+            var profile = await collectionProfile.GetProfileAsync(userId, ct);
+            var generated = await replyGenerator.GenerateAsync(userId, profile, history, question.Content, ct);
+            if (string.IsNullOrWhiteSpace(generated.Content))
+                throw new InvalidOperationException("The collection advisor returned an empty response.");
+
+            reply.Content = generated.Content.Trim();
+            reply.CitationsJson = JsonSerializer.Serialize(generated.Citations, JsonOptions);
+            reply.RecommendationCardsJson = JsonSerializer.Serialize(generated.RecommendationCards, JsonOptions);
+            reply.FollowUpsJson = JsonSerializer.Serialize(generated.FollowUps, JsonOptions);
+            reply.ToolActivityJson = JsonSerializer.Serialize(generated.ToolActivity, JsonOptions);
+            reply.Status = ReplyStatus.Done;
+            reply.Session.UpdatedAt = DateTime.UtcNow;
+            await context.SaveChangesAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            reply.Status = ReplyStatus.Error;
+            reply.Content = ReplyErrors.Describe(ex, ct, lifetime);
+            await context.SaveChangesAsync(CancellationToken.None);
+            throw;
+        }
     }
 
     public async Task<AdvisorRecommendationFeedbackDto?> SaveFeedbackAsync(
@@ -242,6 +305,7 @@ public class CollectionAdvisorService(
             Id = message.Id,
             Role = message.Role,
             Content = message.Content,
+            Status = message.Status,
             Citations = Deserialize<List<AdvisorCitationDto>>(message.CitationsJson),
             RecommendationCards = cards,
             FollowUps = Deserialize<List<string>>(message.FollowUpsJson),

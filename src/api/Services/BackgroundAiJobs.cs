@@ -36,6 +36,9 @@ public sealed class BackgroundAiJobs(
     private const string Interrupted =
         "This was interrupted because the server stopped. Try again.";
 
+    /// <summary>The error a job stopped by its owner finishes with.</summary>
+    public const string StoppedMessage = "Stopped before it finished.";
+
     private readonly Lock gate = new();
     private readonly Dictionary<Guid, JobState> jobs = [];
     private readonly Dictionary<(int UserId, string Scope), Guid> latestByScope = [];
@@ -94,6 +97,34 @@ public sealed class BackgroundAiJobs(
         }
     }
 
+    /// <summary>
+    /// Asks a running job of <paramref name="userId"/> to stop. AI work has no
+    /// time limit, so this is how a job that is taking too long ends. Returns the
+    /// job, still running until the work notices; null when there is no such job.
+    /// </summary>
+    public AiJobStatusDto? Stop(int userId, Guid id)
+    {
+        CancellationTokenSource? stop;
+        AiJobStatusDto dto;
+        lock (gate)
+        {
+            if (!jobs.TryGetValue(id, out var job) || job.UserId != userId) return null;
+            stop = job.Running ? job.Stop : null;
+            dto = job.ToDto(false);
+        }
+
+        try
+        {
+            stop?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // It finished between the check and the cancel.
+        }
+
+        return dto;
+    }
+
     /// <summary>Completes when the job finishes; for tests.</summary>
     public Task? Completion(Guid id)
     {
@@ -126,7 +157,10 @@ public sealed class BackgroundAiJobs(
                 Kind = kind,
                 Message = message,
                 StartedAt = DateTime.UtcNow,
-                Running = true
+                Running = true,
+                // Made here, not when the work starts, so a Stop that arrives
+                // before the work is scheduled still reaches it.
+                Stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime.ApplicationStopping)
             };
             jobs[job.Id] = job;
             if (scope is not null) latestByScope[(userId, scope)] = job.Id;
@@ -144,10 +178,11 @@ public sealed class BackgroundAiJobs(
         string? error = null;
         object? result = null;
         var stopping = lifetime.ApplicationStopping;
+        using var stop = job.Stop!;
         try
         {
             await using var scope = scopeFactory.CreateAsyncScope();
-            result = await work(scope.ServiceProvider, stopping);
+            result = await work(scope.ServiceProvider, stop.Token);
         }
         catch (InvalidOperationException ex)
         {
@@ -167,6 +202,11 @@ public sealed class BackgroundAiJobs(
             error = Interrupted;
             logger.LogWarning("Background {Kind} job was interrupted by shutdown.", job.Kind);
         }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            error = StoppedMessage;
+            logger.LogInformation("Background {Kind} job was stopped by its owner.", job.Kind);
+        }
         catch (Exception ex)
         {
             error = UnexpectedFailure;
@@ -176,10 +216,18 @@ public sealed class BackgroundAiJobs(
         lock (gate)
         {
             job.Running = false;
+            job.Stop = null;
             job.Error = error;
             job.Result = error is null ? result : null;
             job.FinishedAt = DateTime.UtcNow;
         }
+
+        // How long real work takes on this model, for choosing one.
+        logger.LogInformation(
+            "Background {Kind} job {Outcome} after {DurationSeconds:0.0} s.",
+            job.Kind,
+            error is null ? "finished" : "failed",
+            (job.FinishedAt.Value - job.StartedAt).TotalSeconds);
 
         await NotifyAsync(job);
         job.Completion.TrySetResult();
@@ -222,6 +270,8 @@ public sealed class BackgroundAiJobs(
         public string? Error { get; set; }
         public object? Result { get; set; }
         public DateTime? FinishedAt { get; set; }
+        /// <summary>Cancels the work; null once it has finished.</summary>
+        public CancellationTokenSource? Stop { get; set; }
 
         public TaskCompletionSource Completion { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);

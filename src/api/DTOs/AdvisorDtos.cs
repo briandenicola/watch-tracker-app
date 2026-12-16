@@ -96,6 +96,9 @@ public class AdvisorMessageDto
     public int Id { get; set; }
     public AdvisorMessageRole Role { get; set; }
     public required string Content { get; set; }
+
+    /// <summary>For an assistant turn: running, done, or failed (Content says why).</summary>
+    public ReplyStatus Status { get; set; }
     public List<AdvisorCitationDto> Citations { get; set; } = [];
     public List<AdvisorRecommendationCardDto> RecommendationCards { get; set; } = [];
     public List<string> FollowUps { get; set; } = [];

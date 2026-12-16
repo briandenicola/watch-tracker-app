@@ -173,6 +173,75 @@ public class BackgroundAiJobsTests
         Assert.IsType<Marker>(jobs.Get(7, job.Id)!.Result);
     }
 
+    [Fact]
+    public async Task Stopping_a_running_job_ends_it_with_a_stopped_error()
+    {
+        var notifier = new RecordingNotifier();
+        var jobs = Create(notifier: notifier);
+
+        var (job, _) = jobs.Start(7, "test", async (_, ct) =>
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            return 1;
+        }, scope: "only-one");
+        var stopped = jobs.Stop(7, job.Id);
+        await jobs.Completion(job.Id)!;
+
+        Assert.NotNull(stopped);
+        var finished = jobs.Get(7, job.Id)!;
+        Assert.False(finished.Running);
+        Assert.Equal(BackgroundAiJobs.StoppedMessage, finished.Error);
+        Assert.Contains(notifier.Sent, s => !s.Job.Running && s.Job.Error == BackgroundAiJobs.StoppedMessage);
+        // The slot is free again.
+        Assert.True(jobs.Start(7, "test", (_, _) => Task.FromResult(2), scope: "only-one").Started);
+    }
+
+    [Fact]
+    public async Task Only_the_owner_can_stop_a_job()
+    {
+        var jobs = Create();
+        using var release = new CancellationTokenSource();
+        var (job, _) = jobs.Start(7, "test", async (_, ct) =>
+        {
+            await Task.Delay(Timeout.Infinite, release.Token);
+            return 1;
+        });
+
+        Assert.Null(jobs.Stop(8, job.Id));
+        Assert.Null(jobs.Stop(7, Guid.NewGuid()));
+        Assert.True(jobs.Get(7, job.Id)!.Running);
+        release.Cancel();
+        await jobs.Completion(job.Id)!;
+    }
+
+    [Fact]
+    public async Task Stopping_a_finished_job_changes_nothing()
+    {
+        var jobs = Create();
+        var (job, _) = jobs.Start(7, "test", (_, _) => Task.FromResult("done"));
+        await jobs.Completion(job.Id)!;
+
+        Assert.NotNull(jobs.Stop(7, job.Id));
+        var after = jobs.Get(7, job.Id)!;
+        Assert.Null(after.Error);
+        Assert.Equal("done", after.Result);
+    }
+
+    [Fact]
+    public async Task A_slow_job_runs_to_the_end()
+    {
+        var jobs = Create();
+
+        var (job, _) = jobs.Start(7, "test", async (_, ct) =>
+        {
+            await Task.Delay(200, ct);
+            return "slow but done";
+        });
+        await jobs.Completion(job.Id)!;
+
+        Assert.Equal("slow but done", jobs.Get(7, job.Id)!.Result);
+    }
+
     internal static BackgroundAiJobs Create(
         Action<IServiceCollection>? configure = null,
         IAiJobNotifier? notifier = null)

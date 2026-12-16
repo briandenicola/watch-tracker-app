@@ -7,6 +7,7 @@ public class AdvisorMessage
     public AdvisorSession Session { get; set; } = null!;
     public AdvisorMessageRole Role { get; set; }
     public required string Content { get; set; }
+    public ReplyStatus Status { get; set; } = ReplyStatus.Done;
     public string CitationsJson { get; set; } = "[]";
     public string RecommendationCardsJson { get; set; } = "[]";
     public string FollowUpsJson { get; set; } = "[]";

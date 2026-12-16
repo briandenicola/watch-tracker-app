@@ -287,6 +287,7 @@
         >
           {{ refreshingAllResale ? 'Refreshing…' : 'Run Resale Refresh For All Watches' }}
         </button>
+        <StopJobButton kinds="resale-refresh-all" class="ml-2" />
         <p v-if="resaleSummaryMsg" class="text-sm text-text-secondary mt-2">{{ resaleSummaryMsg }}</p>
       </section>
     </div>
@@ -298,6 +299,7 @@ import { ref, computed, onMounted } from 'vue'
 import type { UserDto, AppSettingDto, OidcProvider, OidcProviderSettings, OidcProviderTestResult } from '@/types'
 import { api } from '@/services/api'
 import { refreshAllResaleValues } from '@/services/watches'
+import StopJobButton from '@/components/common/StopJobButton.vue'
 import { serverMessage } from '@/utils/serverMessage'
 import { setApplicationTimeZone } from '@/utils/dateTime'
 

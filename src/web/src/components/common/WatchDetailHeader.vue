@@ -39,7 +39,7 @@
             <button @click="run('analyze')" :disabled="analyzing || !watch.imageUrls.length" class="menu-action">{{ analyzing ? 'Analyzing…' : 'AI Analyze' }}</button>
             <button @click="run('style')" class="menu-action">Style Agent</button>
             <button @click="run('share')" class="menu-action">Share</button>
-            <button @click="run('refresh-resale')" :disabled="refreshingResale" class="menu-action">{{ refreshingResale ? 'Queuing…' : 'Refresh Resale' }}</button>
+            <button @click="run('refresh-resale')" :disabled="refreshingResale" class="menu-action">{{ refreshingResale ? 'Refreshing…' : 'Refresh Resale' }}</button>
             <button @click="run('disposition')" class="menu-action">{{ watch.disposition ? 'Edit disposition' : 'Remove from collection' }}</button>
             <button v-if="watch.disposition" @click="run('restore')" class="menu-action text-accent">Restore to collection</button>
             <button @click="run('delete')" class="menu-action text-danger">Delete</button>

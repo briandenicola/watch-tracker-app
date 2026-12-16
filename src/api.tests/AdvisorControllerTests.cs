@@ -176,16 +176,28 @@ public class AdvisorControllerTests
             int sessionId,
             int userId,
             SendAdvisorMessageDto dto,
+            CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
+        public Task<AdvisorReplyStart?> BeginReplyAsync(
+            int sessionId,
+            int userId,
+            SendAdvisorMessageDto dto,
             CancellationToken ct = default)
         {
+            if (sessionId != Session?.Session.Id) return Task.FromResult<AdvisorReplyStart?>(null);
+            if (string.IsNullOrWhiteSpace(dto.Message))
+                throw new InvalidOperationException("Type a message before sending.");
+            LastMessage = dto.Message.Trim();
+            return Task.FromResult<AdvisorReplyStart?>(new AdvisorReplyStart(99, Session));
+        }
+
+        public Task CompleteReplyAsync(int replyId, int userId, CancellationToken ct = default)
+        {
             SendCalls++;
-            LastMessage = dto.Message;
             LastUserId = userId;
-            if (SendFailure is not null)
-                return Task.FromException<AdvisorChatStateDto?>(SendFailure);
-            return Release is null
-                ? Task.FromResult(Session)
-                : Release.Task.ContinueWith(_ => Session);
+            if (SendFailure is not null) return Task.FromException(SendFailure);
+            return Release?.Task ?? Task.CompletedTask;
         }
 
         public Task<AdvisorRecommendationFeedbackDto?> SaveFeedbackAsync(

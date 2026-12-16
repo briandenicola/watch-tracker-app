@@ -38,6 +38,7 @@
         >
           {{ extracting ? 'Extracting...' : 'Extract details' }}
         </button>
+        <StopJobButton kinds="wishlist-extraction" />
       </div>
       <p v-if="extractError" class="text-danger text-sm mt-3">{{ extractError }}</p>
       <div v-else-if="extractionComplete" class="mt-3">
@@ -73,6 +74,7 @@ import { api } from '@/services/api'
 import { serverMessage } from '@/utils/serverMessage'
 import WatchForm from '@/components/common/WatchForm.vue'
 import AppIcon from '@/components/icons/AppIcon.vue'
+import StopJobButton from '@/components/common/StopJobButton.vue'
 import type { AuthResponse, CreateWatch } from '@/types'
 
 const router = useRouter()

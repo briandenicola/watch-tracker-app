@@ -42,7 +42,7 @@ const apiMock = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
 vi.mock('./api', () => ({ api: apiMock }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { username: 'brian' } }) }))
 
-const { awaitJob, stopJobUpdates } = await import('./jobs')
+const { awaitJob, stopJob, stopJobUpdates, waitingJobs } = await import('./jobs')
 const { GenerationError } = await import('@/utils/backgroundJob')
 
 const running: AiJobStatus = { id: 'j1', kind: 'test', running: true, startedAt: '2026-12-16T00:00:00Z' }
@@ -162,5 +162,45 @@ describe('awaitJob', () => {
     )
 
     await expect(awaitJob(running, { intervalMs: 60_000 })).rejects.toThrow('no longer available')
+  })
+})
+
+describe('stopping a job', () => {
+  beforeEach(() => {
+    hub.state.handlers.clear()
+    hub.state.status = 'Disconnected'
+    apiMock.get.mockReset()
+    apiMock.post.mockReset()
+    apiMock.post.mockResolvedValue({ data: { ticket: 't' } })
+  })
+
+  afterEach(async () => {
+    await stopJobUpdates()
+  })
+
+  it('lists a job as stoppable only while the page waits on it', async () => {
+    apiMock.get.mockResolvedValue({ data: running })
+    const wait = awaitJob(running, { intervalMs: 60_000 })
+    await flush()
+
+    expect(waitingJobs('test').map((job) => job.id)).toEqual(['j1'])
+    expect(waitingJobs(['other'])).toEqual([])
+
+    hub.state.handlers.get('jobUpdated')!(finished({ error: 'Stopped before it finished.' }))
+    await expect(wait).rejects.toThrow('Stopped before it finished.')
+    expect(waitingJobs('test')).toEqual([])
+  })
+
+  it('asks the server to stop, and treats a job already gone as stopped', async () => {
+    apiMock.post.mockResolvedValueOnce({ data: running })
+    await stopJob('j1')
+    expect(apiMock.post).toHaveBeenCalledWith('/api/jobs/j1/stop')
+
+    apiMock.post.mockRejectedValueOnce(
+      new AxiosError('gone', '404', undefined, undefined, {
+        status: 404, data: {}, statusText: '', headers: {}, config: {} as never,
+      }),
+    )
+    await expect(stopJob('j1')).resolves.toBeUndefined()
   })
 })

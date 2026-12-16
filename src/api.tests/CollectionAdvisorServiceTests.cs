@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Hosting;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using WatchTracker.Api.DTOs;
@@ -9,12 +10,10 @@ namespace WatchTracker.Api.Tests;
 public class CollectionAdvisorServiceTests
 {
     [Fact]
-    public async Task Failed_reply_does_not_persist_either_turn()
+    public async Task A_failed_reply_is_saved_as_an_error_after_its_question()
     {
         await using var database = await TestDatabase.CreateAsync();
-        var user = TestDatabase.User("owner");
-        database.Context.Users.Add(user);
-        await database.Context.SaveChangesAsync();
+        var user = await AddOwnerAsync(database);
         var generator = new StubReplyGenerator { Failure = new InvalidOperationException("model failed") };
         var service = CreateService(database, generator);
         var session = await service.StartNewSessionAsync(user.Id);
@@ -25,7 +24,145 @@ public class CollectionAdvisorServiceTests
                 user.Id,
                 new SendAdvisorMessageDto { Message = "Help me" }));
 
-        Assert.Empty(await database.Context.AdvisorMessages.ToListAsync());
+        var state = await service.GetStateAsync(session.Session.Id, user.Id);
+        Assert.Collection(
+            state!.Session.Messages,
+            question => Assert.Equal("Help me", question.Content),
+            reply =>
+            {
+                Assert.Equal(ReplyStatus.Error, reply.Status);
+                Assert.Equal("model failed", reply.Content);
+            });
+    }
+
+    [Fact]
+    public async Task Begin_shows_the_reply_running_until_it_is_completed()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var user = await AddOwnerAsync(database);
+        var service = CreateService(database, new StubReplyGenerator());
+        var session = await service.StartNewSessionAsync(user.Id);
+
+        var begun = await service.BeginReplyAsync(
+            session.Session.Id, user.Id, new SendAdvisorMessageDto { Message = "Help me" });
+
+        Assert.Equal(ReplyStatus.Running, begun!.State.Session.Messages[^1].Status);
+        await service.CompleteReplyAsync(begun.ReplyId, user.Id);
+        var state = await service.GetStateAsync(session.Session.Id, user.Id);
+        Assert.Equal(ReplyStatus.Done, state!.Session.Messages[^1].Status);
+        Assert.Equal("Answer", state.Session.Messages[^1].Content);
+    }
+
+    [Fact]
+    public async Task A_stopped_reply_says_it_was_stopped()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var user = await AddOwnerAsync(database);
+        var generator = new StubReplyGenerator { WaitForCancel = true };
+        var service = CreateService(database, generator);
+        var session = await service.StartNewSessionAsync(user.Id);
+        var begun = await service.BeginReplyAsync(
+            session.Session.Id, user.Id, new SendAdvisorMessageDto { Message = "Help me" });
+        using var stop = new CancellationTokenSource();
+
+        var completing = service.CompleteReplyAsync(begun!.ReplyId, user.Id, stop.Token);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completing);
+
+        var reply = await database.Context.AdvisorMessages.AsNoTracking().SingleAsync(m => m.Id == begun.ReplyId);
+        Assert.Equal(ReplyStatus.Error, reply.Status);
+        Assert.Equal(ReplyErrors.Stopped, reply.Content);
+    }
+
+    [Fact]
+    public async Task A_reply_stopped_before_it_starts_is_still_saved_as_stopped()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var user = await AddOwnerAsync(database);
+        var service = CreateService(database, new StubReplyGenerator());
+        var session = await service.StartNewSessionAsync(user.Id);
+        var begun = await service.BeginReplyAsync(
+            session.Session.Id, user.Id, new SendAdvisorMessageDto { Message = "Help me" });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            service.CompleteReplyAsync(begun!.ReplyId, user.Id, new CancellationToken(true)));
+
+        var reply = await database.Context.AdvisorMessages.AsNoTracking().SingleAsync(m => m.Id == begun!.ReplyId);
+        Assert.Equal(ReplyStatus.Error, reply.Status);
+        Assert.Equal(ReplyErrors.Stopped, reply.Content);
+    }
+
+    [Fact]
+    public async Task A_reply_cut_off_by_shutdown_says_the_server_stopped_not_that_it_was_stopped()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var user = await AddOwnerAsync(database);
+        using var shutdown = new CancellationTokenSource();
+        var service = CreateService(
+            database, new StubReplyGenerator { WaitForCancel = true }, new StoppingLifetime(shutdown.Token));
+        var session = await service.StartNewSessionAsync(user.Id);
+        var begun = await service.BeginReplyAsync(
+            session.Session.Id, user.Id, new SendAdvisorMessageDto { Message = "Help me" });
+
+        var completing = service.CompleteReplyAsync(begun!.ReplyId, user.Id, shutdown.Token);
+        shutdown.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completing);
+
+        var reply = await database.Context.AdvisorMessages.AsNoTracking().SingleAsync(m => m.Id == begun.ReplyId);
+        Assert.Equal(ReplyErrors.Restarted, reply.Content);
+    }
+
+    [Fact]
+    public async Task The_model_is_not_shown_failed_exchanges_or_the_question_twice()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var user = await AddOwnerAsync(database);
+        var generator = new StubReplyGenerator();
+        var service = CreateService(database, generator);
+        var sessionId = (await service.StartNewSessionAsync(user.Id)).Session.Id;
+        await service.SendMessageAsync(sessionId, user.Id, new SendAdvisorMessageDto { Message = "first" });
+        generator.Failure = new InvalidOperationException("model failed");
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.SendMessageAsync(sessionId, user.Id, new SendAdvisorMessageDto { Message = "lost" }));
+        generator.Failure = null;
+
+        await service.SendMessageAsync(sessionId, user.Id, new SendAdvisorMessageDto { Message = "third" });
+
+        Assert.Equal("third", generator.LastMessage);
+        Assert.Equal(["first", "Answer"], generator.LastHistory!.Select(m => m.Content));
+    }
+
+    [Fact]
+    public async Task A_restart_marks_running_replies_as_interrupted()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var user = await AddOwnerAsync(database);
+        var service = CreateService(database, new StubReplyGenerator());
+        var session = await service.StartNewSessionAsync(user.Id);
+        var begun = await service.BeginReplyAsync(
+            session.Session.Id, user.Id, new SendAdvisorMessageDto { Message = "Help me" });
+
+        Assert.Equal(1, await ReplyErrors.SweepInterruptedAsync(database.Context));
+
+        var reply = await database.Context.AdvisorMessages.AsNoTracking().SingleAsync(m => m.Id == begun!.ReplyId);
+        Assert.Equal(ReplyStatus.Error, reply.Status);
+        Assert.Equal(ReplyErrors.Restarted, reply.Content);
+    }
+
+    [Fact]
+    public async Task A_new_question_closes_a_reply_nobody_is_writing()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var user = await AddOwnerAsync(database);
+        var service = CreateService(database, new StubReplyGenerator());
+        var sessionId = (await service.StartNewSessionAsync(user.Id)).Session.Id;
+        var orphan = await service.BeginReplyAsync(sessionId, user.Id, new SendAdvisorMessageDto { Message = "a" });
+
+        await service.SendMessageAsync(sessionId, user.Id, new SendAdvisorMessageDto { Message = "b" });
+
+        var reply = await database.Context.AdvisorMessages.AsNoTracking().SingleAsync(m => m.Id == orphan!.ReplyId);
+        Assert.Equal(ReplyStatus.Error, reply.Status);
+        Assert.Equal(ReplyErrors.Abandoned, reply.Content);
     }
 
     [Fact]
@@ -339,16 +476,29 @@ public class CollectionAdvisorServiceTests
 
     private static CollectionAdvisorService CreateService(
         TestDatabase database,
-        IAdvisorReplyGenerator generator) =>
+        IAdvisorReplyGenerator generator,
+        IHostApplicationLifetime? lifetime = null) =>
         new(
             database.Context,
             new CollectionProfileService(database.Context),
             generator,
-            new RecommendationWishlistService(database.Context));
+            new RecommendationWishlistService(database.Context),
+            lifetime);
+
+    private sealed class StoppingLifetime(CancellationToken stopping) : IHostApplicationLifetime
+    {
+        public CancellationToken ApplicationStarted => CancellationToken.None;
+        public CancellationToken ApplicationStopping => stopping;
+        public CancellationToken ApplicationStopped => CancellationToken.None;
+        public void StopApplication() { }
+    }
 
     private sealed class StubReplyGenerator : IAdvisorReplyGenerator
     {
         public Exception? Failure { get; set; }
+        public bool WaitForCancel { get; init; }
+        public string? LastMessage { get; private set; }
+        public IReadOnlyList<AdvisorMessage>? LastHistory { get; private set; }
         public AdvisorGeneratedReply Reply { get; set; } =
             new("Answer", [], [], [], []);
 
@@ -361,7 +511,11 @@ public class CollectionAdvisorServiceTests
             string userMessage,
             CancellationToken ct = default)
         {
+            LastMessage = userMessage;
+            LastHistory = history;
             if (Failure is not null) return Task.FromException<AdvisorGeneratedReply>(Failure);
+            if (WaitForCancel)
+                return Task.Delay(Timeout.Infinite, ct).ContinueWith(_ => Reply, ct);
             return Task.FromResult(Reply);
         }
     }

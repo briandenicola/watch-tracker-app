@@ -198,7 +198,31 @@
             >
               <div class="bubble" :class="message.role === 'User' ? 'bubble-user' : 'bubble-agent'">
                 <div
-                  v-if="message.role === 'Assistant'"
+                  v-if="message.role === 'Assistant' && message.status === 'Running'"
+                  class="flex flex-wrap items-center gap-2 text-sm text-text-muted"
+                  data-test="reply-running"
+                >
+                  <span class="flex-1">Putting a look together…</span>
+                  <StopJobButton kinds="style-reply" />
+                </div>
+                <div
+                  v-else-if="message.role === 'Assistant' && message.status === 'Error'"
+                  role="alert"
+                  data-test="reply-error"
+                >
+                  <p class="text-sm text-danger">{{ message.content }}</p>
+                  <button
+                    v-if="isLast(message.id) && questionFor(message.id)"
+                    type="button"
+                    class="mt-1 min-h-11 text-xs font-medium text-accent hover:underline disabled:opacity-50"
+                    :disabled="sending"
+                    @click="send(questionFor(message.id))"
+                  >
+                    Try again
+                  </button>
+                </div>
+                <div
+                  v-else-if="message.role === 'Assistant'"
                   class="prose-markdown text-sm text-text"
                   v-html="renderMarkdown(message.content)"
                 />
@@ -232,10 +256,10 @@
               </div>
             </div>
 
-            <div v-if="sending && pendingMessage" class="flex justify-end">
+            <div v-if="posting && pendingMessage" class="flex justify-end">
               <div class="bubble bubble-user text-sm whitespace-pre-wrap" data-test="pending-message">{{ pendingMessage }}</div>
             </div>
-            <div v-if="sending" class="flex justify-start">
+            <div v-if="posting" class="flex justify-start">
               <div class="bubble bubble-agent text-sm text-text-muted">Putting a look together…</div>
             </div>
           </template>
@@ -288,10 +312,11 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import type { SendStyleMessage, StyleChatState, StyleRecommendation } from '@/types'
 import AppIcon from '@/components/icons/AppIcon.vue'
+import StopJobButton from '@/components/common/StopJobButton.vue'
 import { formatInstant } from '@/utils/dateTime'
 import { renderMarkdown } from '@/utils/markdown'
 import {
-  forgetStyleRecommendation, getStyleChat, rateStyleRecommendation, sendStyleMessage, startStyleSession,
+  forgetStyleRecommendation, getStyleChat, postStyleMessage, rateStyleRecommendation, startStyleSession,
   waitForStyleReply,
 } from '@/services/style'
 import { serverMessage } from '@/utils/serverMessage'
@@ -307,6 +332,8 @@ const loading = ref(true)
 const sending = ref(false)
 // The turn being answered; it is only saved with the reply.
 const pendingMessage = ref('')
+// Between sending a turn and the server answering with it saved.
+const posting = ref(false)
 const error = ref('')
 const draft = ref('')
 const occasion = ref('')
@@ -372,19 +399,34 @@ onMounted(async () => {
   // The reply generates on the server whether or not this modal is open, so
   // reopening it mid-reply waits for that reply instead of losing track of it.
   const current = state.value
-  if (current?.pendingReply?.running) {
-    sending.value = true
-    pendingMessage.value = current.pendingReply.message ?? ''
-    try {
-      apply(await waitForStyleReply(props.watchId, current))
-    } catch (err) {
-      error.value = serverMessage(err) || 'The style agent could not answer just now.'
-    } finally {
-      sending.value = false
-      pendingMessage.value = ''
-    }
-  }
+  if (current?.pendingReply?.running) await awaitReply(current)
 })
+
+function isLast(messageId: number): boolean {
+  return messages.value[messages.value.length - 1]?.id === messageId
+}
+
+/** The turn a reply was for, to send again when the reply failed. */
+function questionFor(messageId: number): string {
+  const index = messages.value.findIndex((message) => message.id === messageId)
+  const question = messages.value[index - 1]
+  return question?.role === 'User' ? question.content : ''
+}
+
+/**
+ * Waits for the running reply in `current` to finish, then shows the
+ * conversation with it, done or failed: the outcome is saved in the transcript.
+ */
+async function awaitReply(current: StyleChatState) {
+  sending.value = true
+  try {
+    apply(await waitForStyleReply(props.watchId, current))
+  } catch (err) {
+    error.value = serverMessage(err) || 'Lost track of the reply. Reopen the style agent to see it.'
+  } finally {
+    sending.value = false
+  }
+}
 
 async function send(text?: string) {
   const message = (text ?? draft.value).trim()
@@ -399,20 +441,26 @@ async function send(text?: string) {
   if (!payload.message && !payload.occasion && !payload.weather) return
 
   sending.value = true
+  posting.value = true
   pendingMessage.value = payload.message ?? ''
   error.value = ''
   scrollToBottom()
+  let accepted: StyleChatState
   try {
-    const next = await sendStyleMessage(props.watchId, payload)
-    // The turn is only stored once the agent answers, so the box is cleared here.
-    if (!text) draft.value = ''
-    apply(next)
+    accepted = await postStyleMessage(props.watchId, payload)
   } catch (err) {
+    // Nothing was saved; the draft stays for another go.
     error.value = serverMessage(err) || 'The style agent could not answer just now.'
-  } finally {
     sending.value = false
+    return
+  } finally {
+    posting.value = false
     pendingMessage.value = ''
   }
+  // The turn is saved now, with a running reply after it.
+  if (!text) draft.value = ''
+  apply(accepted)
+  await awaitReply(accepted)
 }
 
 async function startOver() {

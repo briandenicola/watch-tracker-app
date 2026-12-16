@@ -42,7 +42,6 @@ public class AdvisorReplyGenerator(
         "collection_watches",
         "wishlist_context"
     ];
-    private static readonly TimeSpan MaxExecutionTime = TimeSpan.FromSeconds(90);
     private static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
 
     public async Task<bool> IsConfiguredAsync()
@@ -62,8 +61,8 @@ public class AdvisorReplyGenerator(
         var requestTimer = Stopwatch.StartNew();
         var toolCalls = 0;
         var answerCorrections = 0;
+        // No time limit: the caller's token carries the owner's Stop and a shutdown.
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(MaxExecutionTime);
         try
         {
             var ollamaUrl = await appSettings
@@ -236,7 +235,7 @@ public class AdvisorReplyGenerator(
                 requestTimer.ElapsedMilliseconds,
                 toolCalls);
             throw new InvalidOperationException(
-                $"The collection advisor exceeded its {MaxExecutionTime.TotalSeconds:0}-second execution limit.");
+                "The collection advisor took too long to answer. Try again, or use a faster Ollama model.");
         }
         catch (InvalidOperationException ex)
         {
