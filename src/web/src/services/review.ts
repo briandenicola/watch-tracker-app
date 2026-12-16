@@ -1,5 +1,5 @@
 import { api } from './api'
-import { waitForJob, type PollOptions } from '@/utils/backgroundJob'
+import { awaitJob } from './jobs'
 import type { AdvisorWishlistActionResult, CollectionReviewState } from '@/types'
 
 export async function getCollectionReview(): Promise<CollectionReviewState> {
@@ -7,26 +7,30 @@ export async function getCollectionReview(): Promise<CollectionReviewState> {
   return data
 }
 
-/** Waits out a review already generating, such as one started before a reload. */
-export function waitForCollectionReview(
+/**
+ * Waits out a review generating in the background, such as one started before
+ * a reload, then reads the stored result.
+ */
+export async function waitForCollectionReview(
   state: CollectionReviewState,
-  options?: PollOptions,
 ): Promise<CollectionReviewState> {
-  return waitForJob(state, getCollectionReview, (s) => s.reviewJob, options)
+  if (!state.reviewJob) return state
+  await awaitJob(state.reviewJob)
+  return getCollectionReview()
 }
 
-/** Waits out a candidate search already running. */
-export function waitForCandidates(
+/** Waits out a candidate search running in the background, then reads the result. */
+export async function waitForCandidates(
   state: CollectionReviewState,
-  options?: PollOptions,
 ): Promise<CollectionReviewState> {
-  return waitForJob(state, getCollectionReview, (s) => s.candidatesJob, options)
+  if (!state.candidatesJob) return state
+  await awaitJob(state.candidatesJob)
+  return getCollectionReview()
 }
 
 /**
- * Starts a review on the server and resolves once it is stored. The POST
- * answers at once; the review itself can take minutes, so this polls rather
- * than holding a request open that a proxy or phone would cut.
+ * Starts a review and resolves once it is stored. The POST answers at once;
+ * the review itself can take minutes and runs as a background job.
  */
 export async function generateCollectionReview(): Promise<CollectionReviewState> {
   const { data } = await api.post<CollectionReviewState>('/api/collection/review')

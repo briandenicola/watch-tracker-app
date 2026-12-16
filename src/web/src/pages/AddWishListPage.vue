@@ -70,6 +70,7 @@ import {
   importImageFromUrl,
 } from '@/services/watches'
 import { api } from '@/services/api'
+import { serverMessage } from '@/utils/serverMessage'
 import WatchForm from '@/components/common/WatchForm.vue'
 import AppIcon from '@/components/icons/AppIcon.vue'
 import type { AuthResponse, CreateWatch } from '@/types'
@@ -125,8 +126,8 @@ async function handleExtract() {
     }, result.imageUrl)
     extractionWarnings.value = result.warnings
     extractionComplete.value = true
-  } catch (e: any) {
-    extractError.value = e.response?.data?.error || 'Could not extract details from this page.'
+  } catch (e: unknown) {
+    extractError.value = serverMessage(e) || 'Could not extract details from this page.'
   } finally {
     extracting.value = false
   }

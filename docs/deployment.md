@@ -27,17 +27,37 @@ file the migration cannot find on disk is logged and left alone.
 Migrations run when the API starts. A failed migration prevents readiness, so
 do not route traffic until the readiness check succeeds.
 
-### AI generation behind a proxy
+### AI work behind a proxy
 
-The collection review, candidate search and Collection Advisor replies can take
-minutes on a local Ollama model. They run on the server in the background: the
-request that starts one returns `202 Accepted` at once, and the page polls for
-the result. A proxy read timeout or a phone dropping its connection therefore
-no longer cancels the generation, and its result is saved either way.
+Every AI call that can be slow runs as a background job on the server: the
+collection review, candidate search, Collection Advisor and style agent replies,
+watch analysis, wish list extraction from a URL, outfit recommendations, and
+resale value refreshes. The request that starts one returns `202 Accepted` at
+once with the job, and the job carries on however long the model takes. A proxy
+read timeout or a phone dropping its connection no longer cancels the work.
 
-Status is held in memory, so restarting the container abandons any generation
-in progress. Polling requests are short, so no proxy timeout needs raising for
-them.
+The page hears about the job over a SignalR hub at `/hubs/jobs`, which uses
+WebSockets where it can:
+
+- **nginx proxy manager:** turn on **Websockets Support** for the proxy host.
+  Without it the upgrade fails and SignalR falls back to slower transports.
+- **Plain nginx:** pass the upgrade headers for `/hubs/`:
+  `proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade";`
+- The server pings every 5 seconds, so an idle-connection timeout of 10 seconds
+  or more will not close the socket.
+
+If the hub cannot connect at all, the page falls back to reading
+`GET /api/jobs/{id}` every few seconds, and it rereads whenever the socket
+reconnects or the tab becomes visible again, so a missed push is caught.
+
+The hub never receives the session token. Browsers cannot set headers on a
+WebSocket, so SignalR puts its token in the URL, and request logs record URLs.
+The page instead asks `POST /api/jobs/hub-ticket` for a one-minute ticket that
+opens only the hub.
+
+Jobs are held in memory for an hour after they finish. Restarting the container
+abandons any job in progress; the page then reports that it is no longer
+available.
 
 ## Backup and rollback
 

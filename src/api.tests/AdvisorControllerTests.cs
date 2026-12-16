@@ -67,7 +67,7 @@ public class AdvisorControllerTests
         Assert.Equal("Help me", state.PendingReply.Message);
 
         service.Release.SetResult();
-        await jobs.Completion(BackgroundAiJobs.AdvisorKey(7, 42))!;
+        await jobs.Completion(state.PendingReply!.Id)!;
         Assert.Equal("Help me", service.LastMessage);
         Assert.Equal(7, service.LastUserId);
     }
@@ -80,12 +80,13 @@ public class AdvisorControllerTests
         var controller = CreateController(service, jobs);
         var dto = new SendAdvisorMessageDto { Message = "Help me" };
 
-        await controller.SendMessage(42, dto, CancellationToken.None);
+        var first = await controller.SendMessage(42, dto, CancellationToken.None);
+        var jobId = JobId(first);
         var second = await controller.SendMessage(42, dto, CancellationToken.None);
 
         Assert.IsType<ConflictObjectResult>(second.Result);
         service.Release.SetResult();
-        await jobs.Completion(BackgroundAiJobs.AdvisorKey(7, 42))!;
+        await jobs.Completion(jobId)!;
         Assert.Equal(1, service.SendCalls);
     }
 
@@ -100,17 +101,21 @@ public class AdvisorControllerTests
         var jobs = Jobs(service);
         var controller = CreateController(service, jobs);
 
-        await controller.SendMessage(
+        var sent = await controller.SendMessage(
             42,
             new SendAdvisorMessageDto { Message = "Help me" },
             CancellationToken.None);
-        await jobs.Completion(BackgroundAiJobs.AdvisorKey(7, 42))!;
+        await jobs.Completion(JobId(sent))!;
 
         var read = await controller.GetSession(42, CancellationToken.None);
         var state = Assert.IsType<AdvisorChatStateDto>(Assert.IsType<OkObjectResult>(read.Result).Value);
         Assert.False(state.PendingReply!.Running);
         Assert.Equal("model failed", state.PendingReply.Error);
     }
+
+    private static Guid JobId(ActionResult<AdvisorChatStateDto> result) =>
+        Assert.IsType<AdvisorChatStateDto>(Assert.IsType<AcceptedResult>(result.Result).Value)
+            .PendingReply!.Id;
 
     private static AdvisorChatStateDto Session(int id) => new()
     {

@@ -405,6 +405,7 @@ export interface StyleChatState {
   session: StyleSession
   memory: StyleRecommendation[]
   followUps: string[]
+  pendingReply?: AiJobStatus | null
 }
 
 export interface SendStyleMessage {
@@ -485,11 +486,17 @@ export interface AdvisorSession {
   updatedAt: string
 }
 
-/** Where a background AI generation stands; the page polls until it stops running. */
+/**
+ * A background AI job. Updates are pushed over the job hub; the result is set
+ * once it finishes, for work whose result is not stored anywhere else.
+ */
 export interface AiJobStatus {
+  id: string
+  kind: string
   running: boolean
   error?: string | null
   message?: string | null
+  result?: unknown
   startedAt: string
   finishedAt?: string | null
 }

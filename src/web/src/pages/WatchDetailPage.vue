@@ -265,10 +265,13 @@ async function handleRefreshResale() {
   resaleError.value = ''
   resaleQueuedMsg.value = ''
   try {
-    await refreshResaleValue(watch.value.id)
-    resaleQueuedMsg.value = 'Refresh queued — check back in a bit for the updated value.'
-  } catch (error: any) {
-    resaleError.value = error?.response?.data?.error || 'Could not queue a resale value refresh.'
+    const watchId = watch.value.id
+    const updated = await refreshResaleValue(watchId)
+    if (updated) watch.value = updated
+    resaleHistory.value = await getResaleHistory(watchId)
+    resaleQueuedMsg.value = 'Resale value refreshed.'
+  } catch (error: unknown) {
+    resaleError.value = serverMessage(error) || 'Could not refresh the resale value.'
   } finally {
     refreshingResale.value = false
   }

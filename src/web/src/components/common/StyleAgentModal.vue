@@ -232,6 +232,9 @@
               </div>
             </div>
 
+            <div v-if="sending && pendingMessage" class="flex justify-end">
+              <div class="bubble bubble-user text-sm whitespace-pre-wrap" data-test="pending-message">{{ pendingMessage }}</div>
+            </div>
             <div v-if="sending" class="flex justify-start">
               <div class="bubble bubble-agent text-sm text-text-muted">Putting a look together…</div>
             </div>
@@ -289,7 +292,9 @@ import { formatInstant } from '@/utils/dateTime'
 import { renderMarkdown } from '@/utils/markdown'
 import {
   forgetStyleRecommendation, getStyleChat, rateStyleRecommendation, sendStyleMessage, startStyleSession,
+  waitForStyleReply,
 } from '@/services/style'
+import { serverMessage } from '@/utils/serverMessage'
 
 const props = defineProps<{ watchId: number, watchName: string, hasPhoto: boolean }>()
 const emit = defineEmits<{ close: [] }>()
@@ -300,6 +305,8 @@ const WEATHER_PRESETS = ['Hot', 'Warm and dry', 'Mild', 'Cool and crisp', 'Cold'
 const state = ref<StyleChatState | null>(null)
 const loading = ref(true)
 const sending = ref(false)
+// The turn being answered; it is only saved with the reply.
+const pendingMessage = ref('')
 const error = ref('')
 const draft = ref('')
 const occasion = ref('')
@@ -352,11 +359,6 @@ function scrollToBottom() {
   })
 }
 
-function serverMessage(err: unknown): string | undefined {
-  const data = (err as { response?: { data?: Record<string, unknown> } })?.response?.data
-  return typeof data?.error === 'string' ? data.error : undefined
-}
-
 onMounted(async () => {
   dialogEl.value?.focus()
   try {
@@ -365,6 +367,22 @@ onMounted(async () => {
     error.value = serverMessage(err) || 'Could not open the style agent.'
   } finally {
     loading.value = false
+  }
+
+  // The reply generates on the server whether or not this modal is open, so
+  // reopening it mid-reply waits for that reply instead of losing track of it.
+  const current = state.value
+  if (current?.pendingReply?.running) {
+    sending.value = true
+    pendingMessage.value = current.pendingReply.message ?? ''
+    try {
+      apply(await waitForStyleReply(props.watchId, current))
+    } catch (err) {
+      error.value = serverMessage(err) || 'The style agent could not answer just now.'
+    } finally {
+      sending.value = false
+      pendingMessage.value = ''
+    }
   }
 })
 
@@ -381,6 +399,7 @@ async function send(text?: string) {
   if (!payload.message && !payload.occasion && !payload.weather) return
 
   sending.value = true
+  pendingMessage.value = payload.message ?? ''
   error.value = ''
   scrollToBottom()
   try {
@@ -392,6 +411,7 @@ async function send(text?: string) {
     error.value = serverMessage(err) || 'The style agent could not answer just now.'
   } finally {
     sending.value = false
+    pendingMessage.value = ''
   }
 }
 

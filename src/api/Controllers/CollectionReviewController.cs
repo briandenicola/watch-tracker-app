@@ -15,6 +15,9 @@ public class CollectionReviewController(
     ICollectionReviewCandidateService candidates,
     BackgroundAiJobs jobs) : ControllerBase
 {
+    private const string ReviewScope = "review";
+    private const string CandidatesScope = "candidates";
+
     private int UserId => int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
     /// <summary>
@@ -31,7 +34,8 @@ public class CollectionReviewController(
     /// <summary>
     /// Starts a review in the background and answers at once. A local model can
     /// take minutes, longer than a proxy or a phone keeps a request open, so the
-    /// page polls <see cref="GetLatest"/> for the result instead of waiting here.
+    /// page waits on the job (pushed over the job hub) and then reads
+    /// <see cref="GetLatest"/> instead of waiting here.
     /// Asking again while one is running joins it rather than starting another.
     /// </summary>
     [HttpPost]
@@ -40,12 +44,13 @@ public class CollectionReviewController(
     public async Task<ActionResult<CollectionReviewStateDto>> Generate(CancellationToken ct)
     {
         var userId = UserId;
-        jobs.TryStart(
-            BackgroundAiJobs.ReviewKey(userId),
-            "collection review",
+        jobs.StartDiscardingResult(
+            userId,
+            "collection-review",
             (services, jobCt) => services
                 .GetRequiredService<ICollectionReviewService>()
-                .GenerateAsync(userId, jobCt));
+                .GenerateAsync(userId, jobCt),
+            ReviewScope);
         return Accepted(await StateAsync(ct));
     }
 
@@ -67,20 +72,21 @@ public class CollectionReviewController(
             return BadRequest(new { error = "A budget needs a currency to go with it." });
 
         var userId = UserId;
-        jobs.TryStart(
-            BackgroundAiJobs.CandidatesKey(userId),
-            "candidate search",
+        jobs.StartDiscardingResult(
+            userId,
+            "candidate-search",
             (services, jobCt) => services
                 .GetRequiredService<ICollectionReviewCandidateService>()
-                .GenerateAsync(userId, dto, jobCt));
+                .GenerateAsync(userId, dto, jobCt),
+            CandidatesScope);
         return Accepted(await StateAsync(ct));
     }
 
     private async Task<CollectionReviewStateDto> StateAsync(CancellationToken ct)
     {
         var state = await review.GetStateAsync(UserId, ct);
-        state.ReviewJob = jobs.Get(BackgroundAiJobs.ReviewKey(UserId));
-        state.CandidatesJob = jobs.Get(BackgroundAiJobs.CandidatesKey(UserId));
+        state.ReviewJob = jobs.FindByScope(UserId, ReviewScope);
+        state.CandidatesJob = jobs.FindByScope(UserId, CandidatesScope);
         return state;
     }
 

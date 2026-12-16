@@ -44,7 +44,8 @@ public class AdvisorController(
     /// <summary>
     /// Starts the advisor's reply in the background and answers at once. The
     /// question and reply are saved together when the reply is done; the page
-    /// polls <see cref="GetSession"/> until <c>pendingReply.running</c> is false.
+    /// waits on <c>pendingReply</c> (pushed over the job hub), then reads
+    /// <see cref="GetSession"/>.
     /// A reply can take longer than a proxy or a phone keeps a request open, and
     /// when it was tied to the request a dropped connection threw it away.
     /// </summary>
@@ -66,13 +67,13 @@ public class AdvisorController(
         if (message.Length == 0)
             return BadRequest(new { error = "Type a message before sending." });
 
-        var key = BackgroundAiJobs.AdvisorKey(userId, sessionId);
-        var started = jobs.TryStart(
-            key,
-            "advisor reply",
+        var (_, started) = jobs.StartDiscardingResult(
+            userId,
+            "advisor-reply",
             (services, jobCt) => services
                 .GetRequiredService<ICollectionAdvisorService>()
                 .SendMessageAsync(sessionId, userId, new SendAdvisorMessageDto { Message = message }, jobCt),
+            SessionScope(sessionId),
             message);
         if (!started)
         {
@@ -82,7 +83,7 @@ public class AdvisorController(
 
         var state = await advisor.GetStateAsync(sessionId, userId, ct);
         if (state is null) return NotFound();
-        state.PendingReply = jobs.Get(key);
+        state.PendingReply = jobs.FindByScope(userId, SessionScope(sessionId));
         return Accepted(state);
     }
 
@@ -120,9 +121,11 @@ public class AdvisorController(
             : Ok(result);
     }
 
+    private static string SessionScope(int sessionId) => $"advisor:{sessionId}";
+
     private AdvisorChatStateDto WithPendingReply(AdvisorChatStateDto state)
     {
-        state.PendingReply = jobs.Get(BackgroundAiJobs.AdvisorKey(UserId, state.Session.Id));
+        state.PendingReply = jobs.FindByScope(UserId, SessionScope(state.Session.Id));
         return state;
     }
 }

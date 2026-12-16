@@ -18,11 +18,9 @@ public class WatchesController(
     IStorageSlotService storageSlotService,
     IResaleValueService resaleValueService,
     IWatchAnalysisService analysisService,
-    IWishlistExtractionService wishlistExtractionService,
-    IResaleValueRefreshService resaleRefreshService,
     IWishlistPriceScanner priceScanner,
     IPriceAlertService priceAlertService,
-    IBackgroundTaskQueue taskQueue,
+    BackgroundAiJobs jobs,
     ILogger<WatchesController> logger) : ControllerBase
 {
     private int UserId => int.Parse(
@@ -56,27 +54,22 @@ public class WatchesController(
         return CreatedAtAction(nameof(GetById), new { id = watch.Id }, watch);
     }
 
+    /// <summary>
+    /// Starts reading a product page in the background and answers 202 with the
+    /// job. The extracted watch arrives as the job's result over the job hub.
+    /// </summary>
     [HttpPost("wishlist/extract")]
     [EnableRateLimiting("wishlist-extraction")]
-    [ProducesResponseType(typeof(WishlistExtractionResultDto), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
-    public async Task<ActionResult<WishlistExtractionResultDto>> ExtractWishlist(
-        WishlistExtractionRequestDto dto,
-        CancellationToken ct)
+    [ProducesResponseType(typeof(AiJobStatusDto), StatusCodes.Status202Accepted)]
+    public ActionResult<AiJobStatusDto> ExtractWishlist(WishlistExtractionRequestDto dto)
     {
-        try
-        {
-            return Ok(await wishlistExtractionService.ExtractAsync(dto.Url, ct));
-        }
-        catch (HttpRequestException)
-        {
-            return StatusCode(503, new { error = "The extraction service could not be reached." });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { error = ex.Message });
-        }
+        var (job, _) = jobs.Start(
+            UserId,
+            "wishlist-extraction",
+            (services, ct) => services
+                .GetRequiredService<IWishlistExtractionService>()
+                .ExtractAsync(dto.Url, ct));
+        return Accepted(job);
     }
 
     [HttpPut("{id}")]
@@ -97,19 +90,24 @@ public class WatchesController(
         return result ? NoContent() : NotFound();
     }
 
+    /// <summary>
+    /// Starts an analysis in the background and answers 202 with the job; the
+    /// analysis arrives as its result over the job hub. Asking again while one
+    /// runs for the same watch returns that job.
+    /// </summary>
     [HttpPost("{id}/analyze")]
-    [ProducesResponseType(typeof(WatchAnalysisResultDto), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<ActionResult<WatchAnalysisResultDto>> Analyze(int id, CancellationToken ct)
+    [ProducesResponseType(typeof(AiJobStatusDto), StatusCodes.Status202Accepted)]
+    public ActionResult<AiJobStatusDto> Analyze(int id)
     {
-        try
-        {
-            return Ok(await analysisService.AnalyzeAsync(id, UserId, ct));
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { error = ex.Message });
-        }
+        var userId = UserId;
+        var (job, _) = jobs.Start(
+            userId,
+            "watch-analysis",
+            (services, ct) => services
+                .GetRequiredService<IWatchAnalysisService>()
+                .AnalyzeAsync(id, userId, ct),
+            $"analyze:{id}");
+        return Accepted(job);
     }
 
     /// <summary>Writes the suggested values the owner approved. Nothing is written without this call.</summary>
@@ -195,30 +193,28 @@ public class WatchesController(
         return deleted ? NoContent() : NotFound();
     }
 
+    /// <summary>
+    /// Starts a resale value refresh in the background and answers 202 with the
+    /// job; the refreshed watch arrives as its result over the job hub.
+    /// </summary>
     [HttpPost("{id}/resale-value/refresh")]
     [EnableRateLimiting("resale-refresh")]
-    [ProducesResponseType(typeof(WatchDto), StatusCodes.Status202Accepted)]
+    [ProducesResponseType(typeof(AiJobStatusDto), StatusCodes.Status202Accepted)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<ActionResult<WatchDto>> RefreshResaleValue(int id, CancellationToken ct)
+    public async Task<ActionResult<AiJobStatusDto>> RefreshResaleValue(int id, CancellationToken ct)
     {
         var watch = await watchCatalogService.GetByIdAsync(id, UserId, ct);
         if (watch is null) return NotFound();
 
         var userId = UserId;
-        taskQueue.QueueBackgroundWorkItem(async (services, workCt) =>
-        {
-            var refreshService = services.GetRequiredService<IResaleValueRefreshService>();
-            try
-            {
-                await refreshService.RefreshWatchAsync(id, userId, workCt);
-            }
-            catch (InvalidOperationException ex)
-            {
-                logger.LogInformation("Queued resale value refresh skipped for watch {WatchId}: {Reason}", id, ex.Message);
-            }
-        });
-
-        return Accepted(watch);
+        var (job, _) = jobs.Start(
+            userId,
+            "resale-refresh",
+            (services, workCt) => services
+                .GetRequiredService<IResaleValueRefreshService>()
+                .RefreshWatchAsync(id, userId, workCt),
+            $"resale:{id}");
+        return Accepted(job);
     }
 
     [HttpPut("{id}/price-monitoring")]

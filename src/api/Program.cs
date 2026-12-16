@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Tokens;
 using WatchTracker.Api.Authentication;
 using WatchTracker.Api.Configuration;
@@ -31,6 +32,14 @@ builder.Services.AddControllers()
         o.JsonSerializerOptions.Converters.Add(new UtcDateTimeJsonConverter());
     });
 builder.Services.AddOpenApi();
+// Pushes background AI job updates. The keep-alive is short because a proxy
+// that drops idle connections would otherwise end the socket between pings.
+builder.Services.AddSignalR(o => o.KeepAliveInterval = TimeSpan.FromSeconds(5))
+    .AddJsonProtocol(o =>
+    {
+        o.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter());
+        o.PayloadSerializerOptions.Converters.Add(new UtcDateTimeJsonConverter());
+    });
 builder.Services.AddProblemDetails();
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddHealthChecks()
@@ -74,12 +83,18 @@ builder.Services.AddAuthentication(options =>
     })
     .AddScheme<AuthenticationSchemeOptions, ApiKeyAuthenticationHandler>(
         ApiKeyAuthenticationHandler.SchemeName, null)
+    .AddScheme<AuthenticationSchemeOptions, HubTicketAuthenticationHandler>(
+        HubTicketAuthenticationHandler.SchemeName, null)
     .AddPolicyScheme("JwtOrApiKey", "JWT or API Key", options =>
     {
         options.ForwardDefaultSelector = context =>
         {
             if (context.Request.Headers.ContainsKey(ApiKeyAuthenticationHandler.HeaderName))
                 return ApiKeyAuthenticationHandler.SchemeName;
+            // The job hub signs in with a short-lived ticket, never the session JWT;
+            // see HubTicketStore for why.
+            if (context.Request.Path.StartsWithSegments(HubTicketAuthenticationHandler.HubPathPrefix))
+                return HubTicketAuthenticationHandler.SchemeName;
             return JwtBearerDefaults.AuthenticationScheme;
         };
     });
@@ -267,8 +282,11 @@ builder.Services.AddScoped<IResaleValueService, ResaleValueService>();
 builder.Services.AddScoped<ICollectionProfileService, CollectionProfileService>();
 builder.Services.AddScoped<IRecommendationWishlistService, RecommendationWishlistService>();
 builder.Services.AddScoped<ICollectionAdvisorService, CollectionAdvisorService>();
-// Review, candidate and advisor generation outlive the request that starts them.
+// AI work outlives the request that starts it; updates go out over the job hub.
 builder.Services.AddSingleton<BackgroundAiJobs>();
+builder.Services.AddSingleton<IAiJobNotifier, SignalRAiJobNotifier>();
+builder.Services.TryAddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<HubTicketStore>();
 builder.Services.AddHttpClient<ICollectionReviewService, CollectionReviewService>()
     .ConfigureHttpClient(c => c.Timeout =
         CollectionReviewService.MaxExecutionTime + TimeSpan.FromSeconds(30));
@@ -447,6 +465,7 @@ app.Use(async (context, next) =>
 });
 
 app.MapControllers();
+app.MapHub<AiJobsHub>(AiJobsHub.Path);
 app.MapMcp("/api/mcp").RequireAuthorization().RequireRateLimiting("mcp");
 app.MapHealthChecks("/health/live", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
 {

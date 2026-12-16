@@ -297,6 +297,8 @@
 import { ref, computed, onMounted } from 'vue'
 import type { UserDto, AppSettingDto, OidcProvider, OidcProviderSettings, OidcProviderTestResult } from '@/types'
 import { api } from '@/services/api'
+import { refreshAllResaleValues } from '@/services/watches'
+import { serverMessage } from '@/utils/serverMessage'
 import { setApplicationTimeZone } from '@/utils/dateTime'
 
 const SETTING_GROUPS: { label: string; keys: string[] }[] = [
@@ -542,10 +544,12 @@ async function handleRefreshAllResale() {
   refreshingAllResale.value = true
   resaleSummaryMsg.value = ''
   try {
-    const { data } = await api.post<{ message: string }>('/api/admin/resale-values/refresh-all')
-    resaleSummaryMsg.value = data.message
-  } catch {
-    resaleSummaryMsg.value = 'Error queuing resale refresh'
+    const summary = await refreshAllResaleValues()
+    resaleSummaryMsg.value =
+      `Refreshed ${summary.refreshed} of ${summary.due} due watches`
+      + ` (${summary.skipped} skipped, ${summary.failed} failed).`
+  } catch (error: unknown) {
+    resaleSummaryMsg.value = serverMessage(error) || 'The resale refresh failed.'
   } finally {
     refreshingAllResale.value = false
   }

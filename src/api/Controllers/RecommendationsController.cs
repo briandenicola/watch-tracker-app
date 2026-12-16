@@ -11,30 +11,26 @@ namespace WatchTracker.Api.Controllers;
 [Route("api/[controller]")]
 [Authorize]
 public class RecommendationsController(
-    IWatchRecommendationService recommendationService,
-    ILogger<RecommendationsController> logger) : ControllerBase
+    BackgroundAiJobs jobs) : ControllerBase
 {
     private int UserId => int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
+    /// <summary>
+    /// Starts a recommendation in the background and answers 202 with the job.
+    /// The recommendation arrives as the job's result, pushed over the job hub.
+    /// </summary>
     [HttpPost("outfit")]
     [EnableRateLimiting("watch-recommendation")]
-    [ProducesResponseType(typeof(WatchRecommendationDto), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<ActionResult<WatchRecommendationDto>> RecommendForOutfit(
-        WatchRecommendationRequestDto request,
-        CancellationToken ct)
+    [ProducesResponseType(typeof(AiJobStatusDto), StatusCodes.Status202Accepted)]
+    public ActionResult<AiJobStatusDto> RecommendForOutfit(WatchRecommendationRequestDto request)
     {
-        try
-        {
-            return Ok(await recommendationService.RecommendAsync(request, UserId, ct));
-        }
-        catch (InvalidOperationException ex)
-        {
-            // The reason can carry provider text, so it rides at Debug with the
-            // user it belongs to; Warning records only that a request failed.
-            logger.LogWarning("An outfit recommendation request was rejected.");
-            logger.LogDebug(ex, "Outfit recommendation for user {UserId} was rejected: {Reason}", UserId, ex.Message);
-            return BadRequest(new { error = ex.Message });
-        }
+        var userId = UserId;
+        var (job, _) = jobs.Start(
+            userId,
+            "outfit-recommendation",
+            (services, ct) => services
+                .GetRequiredService<IWatchRecommendationService>()
+                .RecommendAsync(request, userId, ct));
+        return Accepted(job);
     }
 }

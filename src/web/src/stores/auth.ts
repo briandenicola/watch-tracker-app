@@ -55,6 +55,8 @@ export const useAuthStore = defineStore('auth', () => {
 
   function logout() {
     clearAuth()
+    // Loaded lazily: the job client imports this store.
+    void import('@/services/jobs').then(({ stopJobUpdates }) => stopJobUpdates())
   }
 
   return { token, refreshToken, user, isAuthenticated, isAdmin, login, register, refresh, logout, setAuth }
