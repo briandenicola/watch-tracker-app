@@ -55,6 +55,16 @@ WebSocket, so SignalR puts its token in the URL, and request logs record URLs.
 The page instead asks `POST /api/jobs/hub-ticket` for a one-minute ticket that
 opens only the hub.
 
+Jobs have no time limit by default: nobody waits on the request, so a slow
+local model only costs time. An admin can set `AiTimeLimitMinutes` (under
+**Admin → Settings → Ollama Configuration**, up to 60) to stop jobs sooner.
+Separately, any single call to Ollama that runs past 61 minutes is dropped,
+since a call that long means the model is stuck rather than slow; without
+that, a hung job would hold its slot (one reply per conversation, one review
+per user) until a restart. The log records how long every job took
+(`Background collection-review job finished after 150.3 s`), which is what to
+size a limit from.
+
 Jobs are held in memory for an hour after they finish. Restarting the container
 abandons any job in progress; the page then reports that it is no longer
 available.

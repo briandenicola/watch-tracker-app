@@ -305,7 +305,7 @@ const SETTING_GROUPS: { label: string; keys: string[] }[] = [
   { label: 'Regional Settings', keys: ['ApplicationTimeZone'] },
   { label: 'Sharing', keys: ['ShareLinkBaseUrl'] },
   { label: 'MCP Server', keys: ['McpServerEnabled'] },
-  { label: 'Ollama Configuration', keys: ['OllamaUrl', 'OllamaModel'] },
+  { label: 'Ollama Configuration', keys: ['OllamaUrl', 'OllamaModel', 'AiTimeLimitMinutes'] },
   { label: 'Web Search Configuration', keys: ['WebSearchProvider', 'MarketplaceVendor', 'BraveSearchApiKey', 'SearXngUrl'] },
   { label: 'eBay Pricing', keys: ['EbayClientId', 'EbayClientSecret'] },
   { label: 'Resale Configuration', keys: ['ResaleValueRefreshIntervalDays'] },

@@ -375,9 +375,13 @@ public class WatchAnalysisService(
 
     public async Task<List<string>> GetOllamaModelsAsync(string url, CancellationToken ct = default)
     {
+        // This client waits as long as a model might take; listing models should
+        // not, or a wrong URL in Admin -> Settings would hang the check.
+        using var listTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        listTimeout.CancelAfter(TimeSpan.FromSeconds(15));
         var request = new HttpRequestMessage(HttpMethod.Get, $"{url.TrimEnd('/')}/api/tags");
-        var response = await httpClient.SendAsync(request, ct);
-        var responseBody = await response.Content.ReadAsStringAsync(ct);
+        var response = await httpClient.SendAsync(request, listTimeout.Token);
+        var responseBody = await response.Content.ReadAsStringAsync(listTimeout.Token);
 
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException($"Failed to connect to Ollama at {url}");

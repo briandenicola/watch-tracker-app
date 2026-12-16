@@ -173,9 +173,91 @@ public class BackgroundAiJobsTests
         Assert.IsType<Marker>(jobs.Get(7, job.Id)!.Result);
     }
 
+    [Fact]
+    public async Task A_job_past_its_time_limit_is_stopped_and_says_which_limit()
+    {
+        var jobs = Create(timeLimit: TimeSpan.FromMilliseconds(50));
+
+        var (job, _) = jobs.Start(7, "test", async (_, ct) =>
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            return 1;
+        });
+        await jobs.Completion(job.Id)!;
+
+        var error = jobs.Get(7, job.Id)!.Error!;
+        Assert.Contains("AI time limit", error);
+        Assert.Contains("AiTimeLimitMinutes", error);
+    }
+
+    [Fact]
+    public async Task A_job_inside_its_time_limit_is_left_alone()
+    {
+        var jobs = Create(timeLimit: TimeSpan.FromSeconds(30));
+
+        var (job, _) = jobs.Start(7, "test", async (_, ct) =>
+        {
+            await Task.Delay(50, ct);
+            return "done";
+        });
+        await jobs.Completion(job.Id)!;
+
+        Assert.Equal("done", jobs.Get(7, job.Id)!.Result);
+    }
+
+    [Theory]
+    [InlineData("3", 3)]
+    [InlineData("500", 60)]
+    public async Task A_set_time_limit_is_used_up_to_the_maximum(string stored, int expectedMinutes) =>
+        Assert.Equal(TimeSpan.FromMinutes(expectedMinutes), await AiTimeLimit.ReadAsync(new StubSettings(stored)));
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("0")]
+    [InlineData("-5")]
+    [InlineData("soon")]
+    public async Task By_default_there_is_no_time_limit(string? stored) =>
+        Assert.Null(await AiTimeLimit.ReadAsync(new StubSettings(stored)));
+
+    [Fact]
+    public async Task With_no_limit_a_slow_job_runs_to_the_end()
+    {
+        // No override and no settings service: the default, which is no limit.
+        var jobs = Create();
+
+        var (job, _) = jobs.Start(7, "test", async (_, ct) =>
+        {
+            await Task.Delay(200, ct);
+            return "slow but done";
+        });
+        await jobs.Completion(job.Id)!;
+
+        Assert.Equal("slow but done", jobs.Get(7, job.Id)!.Result);
+    }
+
+    [Fact]
+    public void The_http_backstop_sits_above_the_largest_limit() =>
+        Assert.True(AiTimeLimit.Backstop > TimeSpan.FromMinutes(AiTimeLimit.MaxMinutes));
+
+    private sealed class StubSettings(string? aiTimeLimit) : IAppSettingsService
+    {
+        public Task<string> GetAsync(string key, string defaultValue = "") =>
+            Task.FromResult(defaultValue);
+
+        public Task<int> GetIntAsync(string key, int defaultValue) =>
+            Task.FromResult(
+                key == AppSettingsService.Keys.AiTimeLimitMinutes && int.TryParse(aiTimeLimit, out var value)
+                    ? value
+                    : defaultValue);
+
+        public Task SetAsync(string key, string value) => Task.CompletedTask;
+        public Task<Dictionary<string, string>> GetAllAsync() => Task.FromResult(new Dictionary<string, string>());
+    }
+
     internal static BackgroundAiJobs Create(
         Action<IServiceCollection>? configure = null,
-        IAiJobNotifier? notifier = null)
+        IAiJobNotifier? notifier = null,
+        TimeSpan? timeLimit = null)
     {
         var services = new ServiceCollection();
         configure?.Invoke(services);
@@ -184,7 +266,10 @@ public class BackgroundAiJobsTests
             provider.GetRequiredService<IServiceScopeFactory>(),
             new StubLifetime(),
             notifier ?? new RecordingNotifier(),
-            NullLogger<BackgroundAiJobs>.Instance);
+            NullLogger<BackgroundAiJobs>.Instance)
+        {
+            TimeLimitOverride = timeLimit
+        };
     }
 
     private sealed class Marker;

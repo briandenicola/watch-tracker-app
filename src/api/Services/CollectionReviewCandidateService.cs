@@ -39,12 +39,6 @@ public class CollectionReviewCandidateService(
     /// </summary>
     public static readonly TimeSpan FreshnessWindow = TimeSpan.FromDays(7);
 
-    /// <summary>
-    /// Two searches and up to three model calls, so the ceiling sits above the
-    /// review's. Program.cs gives the HTTP client room above this.
-    /// </summary>
-    public static readonly TimeSpan MaxExecutionTime = TimeSpan.FromSeconds(180);
-
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public async Task<CollectionReviewCandidatesDto> GenerateAsync(
@@ -76,29 +70,28 @@ public class CollectionReviewCandidateService(
             request.Currency,
             marketplaceClients.Count());
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(MaxExecutionTime);
-
+        // How long this may take is the job's AI time limit (AiTimeLimit), applied
+        // by the caller's token. Only the HTTP client's backstop lands in the
+        // first catch below.
         SearchOutcome outcome;
         try
         {
-            outcome = await RunSearchLoopAsync(ollamaUrl, model, facts, profile, request, timeout.Token);
+            outcome = await RunSearchLoopAsync(ollamaUrl, model, facts, profile, request, ct);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             logger.LogWarning(
-                "A candidate search hit its {LimitSeconds}-second limit after {DurationMs} ms.",
-                MaxExecutionTime.TotalSeconds,
+                "A candidate search timed out after {DurationMs} ms.",
                 requestTimer.ElapsedMilliseconds);
             throw new InvalidOperationException(
                 "The candidate search took too long. Try again, or use a faster Ollama model.");
         }
         catch (OperationCanceledException)
         {
-            // The caller hung up. Nothing else records this, which is why an
-            // abandoned request used to leave no trace at all.
+            // The caller cancelled: the job's time limit or a shutdown. Nothing
+            // else records how far it got.
             logger.LogWarning(
-                "A candidate search was abandoned by the caller after {DurationMs} ms.",
+                "A candidate search was cancelled after {DurationMs} ms.",
                 requestTimer.ElapsedMilliseconds);
             throw;
         }

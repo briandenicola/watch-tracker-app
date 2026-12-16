@@ -23,12 +23,6 @@ public class CollectionReviewService(
     private const int MaxFindingSummaryLength = 160;
     private const int MaxFindingDetailLength = 1200;
 
-    /// <summary>
-    /// How long a review may take before it is abandoned. The HTTP client is
-    /// given room above this in Program.cs so that this ceiling is what stops a
-    /// slow model, rather than the client's own default cutting in first.
-    /// </summary>
-    public static readonly TimeSpan MaxExecutionTime = TimeSpan.FromSeconds(120);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public async Task<CollectionReviewStateDto> GetStateAsync(int userId, CancellationToken ct = default)
@@ -57,13 +51,12 @@ public class CollectionReviewService(
 
         var (ollamaUrl, model) = await GetOllamaSettingsAsync(ct);
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(MaxExecutionTime);
-
+        // How long this may take is the job's AI time limit (AiTimeLimit), applied
+        // by the caller's token. Only the HTTP client's backstop lands here.
         string content;
         try
         {
-            content = await CallModelAsync(ollamaUrl, model, BuildPrompt(facts), timeout.Token);
+            content = await CallModelAsync(ollamaUrl, model, BuildPrompt(facts), ct);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {

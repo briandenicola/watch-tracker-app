@@ -287,12 +287,13 @@ builder.Services.AddSingleton<BackgroundAiJobs>();
 builder.Services.AddSingleton<IAiJobNotifier, SignalRAiJobNotifier>();
 builder.Services.TryAddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<HubTicketStore>();
+// Clients that call Ollama time out only at AiTimeLimit.Backstop: the admin's AI
+// time limit, applied per job, is what stops slow work. HttpClient's default
+// 100 seconds used to cut a slow local model off long before it finished.
 builder.Services.AddHttpClient<ICollectionReviewService, CollectionReviewService>()
-    .ConfigureHttpClient(c => c.Timeout =
-        CollectionReviewService.MaxExecutionTime + TimeSpan.FromSeconds(30));
+    .ConfigureHttpClient(c => c.Timeout = AiTimeLimit.Backstop);
 builder.Services.AddHttpClient<ICollectionReviewCandidateService, CollectionReviewCandidateService>()
-    .ConfigureHttpClient(c => c.Timeout =
-        CollectionReviewCandidateService.MaxExecutionTime + TimeSpan.FromSeconds(30));
+    .ConfigureHttpClient(c => c.Timeout = AiTimeLimit.Backstop);
 builder.Services.AddScoped<IAdvisorToolService, AdvisorToolService>();
 builder.Services.AddSingleton<IUploadStorage, UploadStorage>();
 builder.Services.AddScoped<UploadLayoutMigrator>();
@@ -336,8 +337,10 @@ builder.Services.AddMcpServer()
         }
         return result;
     }));
-builder.Services.AddHttpClient<IWatchAnalysisService, WatchAnalysisService>();
-builder.Services.AddHttpClient<IWishlistExtractionService, WishlistExtractionService>();
+builder.Services.AddHttpClient<IWatchAnalysisService, WatchAnalysisService>()
+    .ConfigureHttpClient(c => c.Timeout = AiTimeLimit.Backstop);
+builder.Services.AddHttpClient<IWishlistExtractionService, WishlistExtractionService>()
+    .ConfigureHttpClient(c => c.Timeout = AiTimeLimit.Backstop);
 // Fetches whatever page a watch links to, so the analysis can read a spec sheet
 // instead of guessing. Its handler refuses to connect to anything but a public
 // address — see ProductPageReader for why that lives on the handler.
@@ -347,11 +350,12 @@ builder.Services.AddHttpClient<IProductPageReader, ProductPageReader>()
 builder.Services.AddHttpClient("RemoteImage")
     .ConfigureHttpClient(c => c.Timeout = TimeSpan.FromSeconds(15))
     .ConfigurePrimaryHttpMessageHandler(() => ProductPageReader.CreateHandler());
-// These clients talk to Ollama and retain its default timeout because AI
-// generation can legitimately take longer than a typical API call.
-builder.Services.AddHttpClient<IStyleAgentService, StyleAgentService>();
-builder.Services.AddHttpClient<IWatchRecommendationService, WatchRecommendationService>();
-builder.Services.AddHttpClient<IAdvisorReplyGenerator, AdvisorReplyGenerator>();
+builder.Services.AddHttpClient<IStyleAgentService, StyleAgentService>()
+    .ConfigureHttpClient(c => c.Timeout = AiTimeLimit.Backstop);
+builder.Services.AddHttpClient<IWatchRecommendationService, WatchRecommendationService>()
+    .ConfigureHttpClient(c => c.Timeout = AiTimeLimit.Backstop);
+builder.Services.AddHttpClient<IAdvisorReplyGenerator, AdvisorReplyGenerator>()
+    .ConfigureHttpClient(c => c.Timeout = AiTimeLimit.Backstop);
 builder.Services.AddHttpClient("WatchPatrol")
     .ConfigureHttpClient(c => c.Timeout = TimeSpan.FromSeconds(20))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
@@ -364,9 +368,8 @@ builder.Services.AddHttpClient<IWebSearchClient, SearXngSearchClient>()
     .ConfigureHttpClient(c => c.Timeout = TimeSpan.FromSeconds(20));
 builder.Services.AddHttpClient<ISearXngTestClient, SearXngSearchClient>()
     .ConfigureHttpClient(c => c.Timeout = TimeSpan.FromSeconds(20));
-// No explicit timeout override here — this client's HttpClient is used for the Ollama call,
-// which (like WatchAnalysisService's) can legitimately take longer than a typical HTTP API call.
-builder.Services.AddHttpClient<IResaleValueEstimator, WebSearchOllamaResaleValueEstimator>();
+builder.Services.AddHttpClient<IResaleValueEstimator, WebSearchOllamaResaleValueEstimator>()
+    .ConfigureHttpClient(c => c.Timeout = AiTimeLimit.Backstop);
 builder.Services.AddHttpClient("EbayToken")
     .ConfigureHttpClient(c => c.Timeout = TimeSpan.FromSeconds(20));
 builder.Services.AddSingleton<IEbayTokenProvider, EbayTokenProvider>();

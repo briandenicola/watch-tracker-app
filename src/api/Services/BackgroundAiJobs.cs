@@ -36,6 +36,12 @@ public sealed class BackgroundAiJobs(
     private const string Interrupted =
         "This was interrupted because the server stopped. Try again.";
 
+    /// <summary>
+    /// Replaces the admin's AI time limit; for tests, which cannot wait a minute.
+    /// Null reads the setting.
+    /// </summary>
+    public TimeSpan? TimeLimitOverride { get; init; }
+
     private readonly Lock gate = new();
     private readonly Dictionary<Guid, JobState> jobs = [];
     private readonly Dictionary<(int UserId, string Scope), Guid> latestByScope = [];
@@ -144,10 +150,15 @@ public sealed class BackgroundAiJobs(
         string? error = null;
         object? result = null;
         var stopping = lifetime.ApplicationStopping;
+        TimeSpan? limit = null;
+        using var timeLimit = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         try
         {
             await using var scope = scopeFactory.CreateAsyncScope();
-            result = await work(scope.ServiceProvider, stopping);
+            limit = TimeLimitOverride
+                ?? await AiTimeLimit.ReadAsync(scope.ServiceProvider.GetService<IAppSettingsService>());
+            if (limit is { } cap) timeLimit.CancelAfter(cap);
+            result = await work(scope.ServiceProvider, timeLimit.Token);
         }
         catch (InvalidOperationException ex)
         {
@@ -167,6 +178,14 @@ public sealed class BackgroundAiJobs(
             error = Interrupted;
             logger.LogWarning("Background {Kind} job was interrupted by shutdown.", job.Kind);
         }
+        catch (OperationCanceledException) when (timeLimit.IsCancellationRequested)
+        {
+            error = TimeLimitMessage(limit!.Value);
+            logger.LogWarning(
+                "Background {Kind} job hit the {LimitMinutes}-minute AI time limit.",
+                job.Kind,
+                limit.Value.TotalMinutes);
+        }
         catch (Exception ex)
         {
             error = UnexpectedFailure;
@@ -181,8 +200,25 @@ public sealed class BackgroundAiJobs(
             job.FinishedAt = DateTime.UtcNow;
         }
 
+        // How long real work takes on this model is what the AI time limit
+        // should be set from, so every job reports it.
+        logger.LogInformation(
+            "Background {Kind} job {Outcome} after {DurationSeconds:0.0} s.",
+            job.Kind,
+            error is null ? "finished" : "failed",
+            (job.FinishedAt.Value - job.StartedAt).TotalSeconds);
+
         await NotifyAsync(job);
         job.Completion.TrySetResult();
+    }
+
+    private static string TimeLimitMessage(TimeSpan limit)
+    {
+        var amount = limit.TotalMinutes >= 1
+            ? $"{limit.TotalMinutes:0}-minute"
+            : $"{limit.TotalSeconds:0}-second";
+        return $"This took longer than the {amount} AI time limit. Raise AiTimeLimitMinutes under "
+            + "Admin -> Settings -> Ollama Configuration, or use a faster Ollama model.";
     }
 
     private async Task NotifyAsync(JobState job)
