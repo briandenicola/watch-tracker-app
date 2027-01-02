@@ -124,7 +124,7 @@ public class WatchTrackerReadTools(
     private const int MaxPageSize = 50;
 
     [McpServerTool(Name = "list_watches", ReadOnly = true, Idempotent = true, OpenWorld = false)]
-    [Description("List watches in the active collection (not the wish list or retired watches). Optionally filter by a case-insensitive text match on brand or model.")]
+    [Description("List watches in the active collection (not the wish list or retired watches), with each one's purchase date and price when recorded. Optionally filter by a case-insensitive text match on brand or model.")]
     public async Task<object> ListWatches(
         [Description("Optional text to match against brand or model.")] string? query = null,
         [Description("Page size, 1-50. Default 25.")] int limit = 25,
@@ -152,7 +152,7 @@ public class WatchTrackerReadTools(
     }
 
     [McpServerTool(Name = "get_watch", ReadOnly = true, Idempotent = true, OpenWorld = false)]
-    [Description("Get every recorded detail for one watch (collection or wish list) by id.")]
+    [Description("Get every recorded detail for one watch (collection or wish list) by id, including its purchase date and price. Fields with no recorded value are left out.")]
     public async Task<WatchDto> GetWatch(
         [Description("The watch id from list_watches or list_wishlist.")] int id,
         CancellationToken ct = default) =>
@@ -235,6 +235,7 @@ public class WatchTrackerReadTools(
         w.BandColor,
         w.BezelType,
         w.WaterResistance,
+        w.PurchaseDate,
         w.PurchasePrice,
         w.CurrentResaleValue,
         w.TimesWorn,
